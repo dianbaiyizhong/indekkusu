@@ -1,0 +1,31 @@
+appId: com.indekkusu.desktop
+productName: Indekkusu
+copyright: Copyright © 2026 Indekkusu
+directories:
+  output: release
+  buildResources: build
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - package.json
+asar: true
+extraResources:
+  - from: node_modules/sql.js/dist/sql-wasm.wasm
+    to: sql-wasm.wasm
+  - from: data/lexicon/indekkusu.db
+    to: lexicon/indekkusu.db
+win:
+  icon: build/icon.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+  artifactName: ${productName}-${version}-win-x64-setup.exe
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Indekkusu
+  uninstallDisplayName: Indekkusu

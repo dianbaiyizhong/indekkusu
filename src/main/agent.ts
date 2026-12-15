@@ -1,0 +1,371 @@
+/**
+ * 对话编排层：
+ * - 会话独立模型 + 多知识库检索（编号引用 / 溯源）
+ * - 选了工作目录 → 工作模式：开放文件工具，模型可多轮调用工具真正读写本地文件
+ * - 未选工作目录 → 纯聊天模式：只做问答，不给任何文件工具
+ */
+import { randomUUID } from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import * as db from './db'
+import { search, hasIndex, getBuildState, isAnyIndexLoading, waitForIndexLoading, type IndexBuildState } from './search'
+import { buildRagPrompt, streamChatEvents, type OpenAiMessage, type RagHit, type ToolCall } from './llm'
+import { runWorkspaceTool, WORKSPACE_TOOLS, type ToolSpec } from './workspace'
+import type { AgentEvent, AskPayload, Citation, Skill } from '../shared/types'
+
+export interface AgentHooks {
+  onEvent: (event: AgentEvent) => void
+  onDelta: (text: string) => void
+}
+
+export interface AgentOutcome {
+  content: string
+  refs: Citation[]
+  events: AgentEvent[]
+}
+
+interface ScoredHit extends RagHit {
+  id: string
+  documentId: string
+  score: number
+  kbId: string
+  kbName: string
+}
+
+const MAX_ROUNDS = 8
+
+/* ------------------------------- 技能 ------------------------------- */
+
+const SKILL_TOOL_NAME = 'use_skill'
+const SKILL_FILE_TOOL_NAME = 'read_skill_file'
+
+/** 技能包里的文件清单（给模型看，只列文本类文件，避免把二进制塞进上下文） */
+function packageFileList(skill: Skill): string[] {
+  return (skill.files ?? []).filter((f) => !/\.(png|jpe?g|gif|webp|ico|pdf|zip|woff2?|ttf|mp4|mp3)$/i.test(f))
+}
+
+/** 把未手动启用的技能暴露成一个工具：模型按描述判断是否需要，再取回完整指令 */
+function skillTool(skills: Skill[]): ToolSpec {
+  const list = skills.map((s) => `- ${s.name}：${s.description || '（无描述）'}`).join('\n')
+  return {
+    type: 'function',
+    function: {
+      name: SKILL_TOOL_NAME,
+      description: `获取某个技能的完整指令并按其执行。可用技能：\n${list}\n仅当用户需求确实匹配某个技能时才调用；调用后必须严格遵循返回的指令。`,
+      parameters: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', enum: skills.map((s) => s.name), description: '技能名称' },
+        },
+        required: ['name'],
+      },
+    },
+  }
+}
+
+/** 文件包技能：让模型按需读取包内的参考文档 / 模板 / 脚本 */
+function skillFileTool(skills: Skill[]): ToolSpec {
+  return {
+    type: 'function',
+    function: {
+      name: SKILL_FILE_TOOL_NAME,
+      description:
+        '读取某个技能包里的附带文件（参考文档、模板、脚本等）。技能指令里引用了包内文件路径时用它取内容。' +
+        `可用技能：${skills.map((s) => s.name).join('、')}。`,
+      parameters: {
+        type: 'object',
+        properties: {
+          skill: { type: 'string', enum: skills.map((s) => s.name), description: '技能名称' },
+          path: { type: 'string', description: '技能包内的相对路径，如 references/guide.md' },
+        },
+        required: ['skill', 'path'],
+      },
+    },
+  }
+}
+
+function runSkillTool(skills: Skill[], args: Record<string, unknown>): string {
+  const name = String(args.name ?? '').trim()
+  const skill = skills.find((s) => s.name.toLowerCase() === name.toLowerCase())
+  if (!skill) {
+    return `错误：没有名为「${name}」的技能。可用技能：${skills.map((s) => s.name).join('、')}`
+  }
+  return `技能「${skill.name}」的指令（请严格遵循）：\n${skill.instructions}${packageHint(skill)}`
+}
+
+/** 技能包附带文件的提示：告诉模型有哪些文件、怎么读 */
+function packageHint(skill: Skill): string {
+  if (skill.source !== 'package') return ''
+  const files = packageFileList(skill)
+  if (files.length === 0) return ''
+  const shown = files.slice(0, 60).map((f) => `- ${f}`).join('\n')
+  const more = files.length > 60 ? `\n- …（共 ${files.length} 个文件）` : ''
+  return `\n\n该技能附带以下文件，需要时用工具 ${SKILL_FILE_TOOL_NAME}（skill="${skill.name}"）读取，路径必须是下面的相对路径：\n${shown}${more}`
+}
+
+export function runSkillFileTool(skills: Skill[], args: Record<string, unknown>): string {
+  const name = String(args.skill ?? '').trim()
+  const rel = String(args.path ?? '').trim().replace(/^\/+/, '')
+  const skill = skills.find((s) => s.name.toLowerCase() === name.toLowerCase())
+  if (!skill || skill.source !== 'package' || !skill.packagePath) {
+    return `错误：没有名为「${name}」的技能包。可用技能包：${skills.filter((s) => s.source === 'package').map((s) => s.name).join('、') || '（无）'}`
+  }
+  if (!rel) return '错误：path 不能为空'
+  const root = path.resolve(skill.packagePath)
+  const target = path.resolve(root, rel)
+  // 沙箱：只允许读技能包目录内的文件
+  if (target !== root && !target.startsWith(root + path.sep)) return '错误：路径超出技能包目录'
+  if (!fs.existsSync(target) || !fs.statSync(target).isFile()) {
+    return `错误：技能包里没有文件「${rel}」。可用文件：\n${packageFileList(skill).slice(0, 60).join('\n')}`
+  }
+  const stat = fs.statSync(target)
+  if (stat.size > 512 * 1024) return `错误：文件「${rel}」过大（${Math.round(stat.size / 1024)}KB），请改用更具体的文件`
+  let text: string
+  try {
+    text = fs.readFileSync(target, 'utf8')
+  } catch (error) {
+    return `错误：读取失败 ${error instanceof Error ? error.message : String(error)}`
+  }
+  if (text.includes('\u0000')) return `错误：文件「${rel}」是二进制文件，无法作为文本读取`
+  return `技能「${skill.name}」的文件 ${rel} 内容：\n${text}`
+}
+
+/** 手动启用的技能直接进系统提示；其余只提示模型「有这些技能可按需取用」 */
+function skillsPrompt(manual: Skill[], auto: Skill[]): string {
+  const parts: string[] = []
+  if (manual.length > 0) {
+    parts.push(
+      '本次对话已手动启用以下技能，回答时必须遵循其指令：\n' +
+        manual
+          .map((s) => `### 技能：${s.name}${s.description ? `\n用途：${s.description}` : ''}\n指令：\n${s.instructions}${packageHint(s)}`)
+          .join('\n\n'),
+    )
+  }
+  if (auto.length > 0) {
+    parts.push(`另有 ${auto.length} 个技能可在需要时通过工具 ${SKILL_TOOL_NAME} 获取完整指令（名称见工具描述），仅在确实匹配用户需求时调用。`)
+  }
+  return parts.length > 0 ? `\n\n${parts.join('\n\n')}` : ''
+}
+
+function collectHits(question: string, kbIds: string[]): { hits: ScoredHit[]; perKb: Array<{ name: string; count: number; indexed: boolean; building: IndexBuildState | null }> } {
+  const names = new Map(db.listKnowledgeBases().map((k) => [k.id, k.name]))
+  const all: ScoredHit[] = []
+  const perKb: Array<{ name: string; count: number; indexed: boolean; building: IndexBuildState | null }> = []
+  for (const kbId of kbIds) {
+    const name = names.get(kbId) ?? kbId
+    // 提问绝不触发索引构建（构建只发生在导入 / 更新 / 界面「重建索引」）；
+    // 没构建的库不计入检索，由调用方提示用户去知识库页面构建。
+    const indexed = hasIndex(kbId)
+    const state = getBuildState(kbId)
+    const building = state?.running ? state : null
+    const found = indexed ? search(kbId, question, 5) : []
+    perKb.push({ name, count: found.length, indexed, building })
+    for (const h of found) {
+      all.push({
+        id: h.id,
+        documentId: h.documentId,
+        documentName: h.documentName,
+        content: h.content,
+        ordinal: h.ordinal,
+        score: h.score,
+        kbId,
+        kbName: name,
+      })
+    }
+  }
+  all.sort((a, b) => b.score - a.score)
+  return { hits: all.slice(0, 8), perKb }
+}
+
+function systemPrompt(workDir: string, hasKnowledge: boolean): string {
+  if (workDir) {
+    return `你是在用户本机工作的 AI 智能体。
+当前工作目录：${workDir}
+你可以调用工具：list_files（浏览目录）、read_file（读取文件）、write_file（创建/修改文件）、search_files（搜索内容）。
+要求：
+1. 真正动手完成用户的需求，优先调用工具查看现状再修改或生成文件，不要只给建议。
+2. 修改已有文件前必须先 read_file；工具中的 path 一律使用「相对工作目录」的路径。
+3. 每次写文件都要写入完整内容，不要写占位符或省略号。
+4. 完成后用简洁的 Markdown 说明做了什么、涉及哪些文件。`
+  }
+  return hasKnowledge
+    ? '你是严谨的知识库问答助手。回答简洁、准确，用 Markdown 组织内容，并按要求标注引用编号。'
+    : '你是 Index，一个通用 AI 助手。回答简洁、准确、有条理，使用 Markdown 组织内容。'
+}
+
+function parseArgs(raw: string): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(raw || '{}')
+    return parsed && typeof parsed === 'object' ? parsed as Record<string, unknown> : {}
+  } catch {
+    return {}
+  }
+}
+
+export async function runAgent(payload: AskPayload, hooks: AgentHooks): Promise<AgentOutcome> {
+  const { question, workDir } = payload
+  const model = db.getModel(payload.modelId) ?? db.getActiveModel()
+  if (!model) throw new Error('请先在「模型配置」页面添加并启用一个模型')
+
+  const events: AgentEvent[] = []
+  const emit = (event: AgentEvent) => {
+    const idx = events.findIndex((e) => e.id === event.id)
+    if (idx >= 0) events[idx] = event
+    else events.push(event)
+    hooks.onEvent(event)
+  }
+  const status = (id: string, text: string, state: 'running' | 'done' = 'running') =>
+    emit({ type: 'status', id, text, state })
+
+  /* 1) 多知识库检索 */
+  const retrievalId = `retrieval-${randomUUID()}`
+  status(retrievalId, `检索 ${payload.kbIds.length} 个知识库…`)
+  // 启动后索引可能还在从磁盘异步读回；等它完成再检索，否则会误报「索引未构建」
+  if (isAnyIndexLoading()) status(retrievalId, '正在从磁盘加载检索索引…')
+  await waitForIndexLoading()
+  const { hits, perKb } = collectHits(question, payload.kbIds)
+  for (const item of perKb) {
+    emit({ type: 'retrieval', id: `kb-${randomUUID()}`, kbName: item.name, count: item.count })
+  }
+
+  // 所选知识库全部没构建索引：不调模型，直接提示去知识库页面构建
+  const notIndexed = perKb.filter((p) => !p.indexed)
+  if (perKb.length > 0 && notIndexed.length === perKb.length) {
+    const names = notIndexed.map((p) => `「${p.name}」`).join('、')
+    const msg =
+      `所选知识库 ${names} 的检索索引还没构建，无法从知识库检索。\n\n` +
+      `请到 **「知识库」页面**，选中对应知识库后点 **「重建索引」**（后台异步构建，大库需几分钟，状态条会显示进度），构建完成后再提问。`
+    status(retrievalId, `索引未构建：${notIndexed.map((p) => p.name).join('、')}`, 'done')
+    hooks.onDelta(msg)
+    return { content: msg, refs: [], events }
+  }
+
+  // 索引还在后台构建的库：如实说明本次是部分结果
+  const building = perKb.filter((p) => p.building)
+  let buildingNote = ''
+  if (building.length > 0) {
+    buildingNote = `（${building.map((p) => {
+      const b = p.building!
+      const pct = b.total > 0 ? Math.round((b.done / b.total) * 100) : 0
+      return `${p.name} 索引构建中 ${pct}%`
+    }).join('、')}，本次为部分检索结果）`
+  }
+  // 未构建的库（部分）：提示单独构建
+  if (notIndexed.length > 0) {
+    buildingNote += `（${notIndexed.map((p) => p.name).join('、')} 索引未构建未参与检索，请到「知识库」页面点「重建索引」）`
+  }
+  status(retrievalId, hits.length ? `命中 ${hits.length} 个相关片段${buildingNote}` : `未命中知识库片段${buildingNote}`, 'done')
+
+  /* 2) 组装消息 */
+  const history = db.listMessages(payload.conversationId)
+    .slice(-11, -1)
+    .filter((m) => m.content && (m.role === 'user' || m.role === 'assistant'))
+    .map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }))
+
+  /* 技能：手动勾选的直接注入系统提示，其余作为工具供模型按需调用 */
+  const enabledSkills = db.listSkills().filter((s) => s.enabled)
+  const manualIds = new Set(payload.skillIds ?? [])
+  const manualSkills = enabledSkills.filter((s) => manualIds.has(s.id))
+  const autoSkills = enabledSkills.filter((s) => !manualIds.has(s.id))
+
+  const prompt = buildRagPrompt(question, hits, !workDir)
+  const messages: OpenAiMessage[] = [
+    { role: 'system', content: systemPrompt(workDir, hits.length > 0) + skillsPrompt(manualSkills, autoSkills) },
+    ...history,
+    { role: 'user', content: prompt },
+  ]
+
+  /* 3) 生成 + 工具调用循环 */
+  let answer = ''
+  // 带文件包的技能（手动或自动）都允许模型读取包内文件
+  const packageSkills = enabledSkills.filter((s) => s.source === 'package' && s.packagePath)
+  const toolList: ToolSpec[] = [
+    ...(workDir ? WORKSPACE_TOOLS : []),
+    ...(autoSkills.length > 0 ? [skillTool(autoSkills)] : []),
+    ...(packageSkills.length > 0 ? [skillFileTool(packageSkills)] : []),
+  ]
+  const tools = toolList.length > 0 ? toolList : undefined
+  let finished = false
+
+  for (let round = 0; round < MAX_ROUNDS; round += 1) {
+    const thinkId = `think-${round}`
+    status(thinkId, round === 0 ? '模型正在生成…' : `第 ${round + 1} 轮推理…`)
+    let roundText = ''
+    let calls: ToolCall[] = []
+
+    for await (const event of streamChatEvents(model, messages, { tools })) {
+      if (event.type === 'delta') roundText += event.text
+      else calls = event.calls
+    }
+    status(thinkId, '推理完成', 'done')
+
+    if (calls.length === 0) {
+      // 最终文本轮：逐块推给渲染层，保持打字机效果
+      for (const ev of chunkText(roundText)) hooks.onDelta(ev)
+      answer = roundText
+      finished = true
+      break
+    }
+
+    if (roundText.trim()) status(`note-${round}`, `模型说明：${roundText.trim().slice(0, 120)}`, 'done')
+    messages.push({
+      role: 'assistant',
+      content: roundText || null,
+      tool_calls: calls.map((c) => ({
+        id: c.id || `call-${randomUUID()}`,
+        type: 'function',
+        function: { name: c.name, arguments: c.arguments },
+      })),
+    })
+
+    for (const call of calls) {
+      const args = parseArgs(call.arguments)
+      const id = `tool-${call.id || randomUUID()}`
+      emit({ type: 'tool', id, name: call.name, args, state: 'running' })
+      const result = call.name === SKILL_TOOL_NAME
+        ? runSkillTool(autoSkills, args)
+        : call.name === SKILL_FILE_TOOL_NAME
+          ? runSkillFileTool(packageSkills, args)
+          : workDir
+            ? runWorkspaceTool(workDir, call.name, args)
+            : `错误：当前未选择工作目录，不能调用工具 ${call.name}`
+      const isError = result.startsWith('错误：')
+      emit({
+        type: 'tool', id, name: call.name, args,
+        state: isError ? 'error' : 'done',
+        ...(isError ? { error: result } : { result }),
+      })
+      messages.push({
+        role: 'tool',
+        tool_call_id: call.id || id,
+        content: result.slice(0, 20000),
+      })
+    }
+  }
+
+  if (!finished) {
+    answer = '已达到最大工具调用轮数（8 轮），任务可能尚未全部完成。可以追加一句「继续」让我接着做。'
+    hooks.onDelta(answer)
+  }
+
+  const refs: Citation[] = hits.map((h, i) => ({
+    index: i + 1,
+    documentId: h.documentId,
+    documentName: h.documentName,
+    chunkId: h.id,
+    excerpt: h.content.slice(0, 320),
+    score: h.score,
+    ordinal: h.ordinal,
+    kbId: h.kbId,
+    kbName: h.kbName,
+  }))
+
+  return { content: answer, refs, events }
+}
+
+/** 把整段文本按小片推送，模拟流式输出（渲染层用同一套 onChunk 逻辑） */
+function chunkText(text: string, size = 12): string[] {
+  const out: string[] = []
+  for (let i = 0; i < text.length; i += size) out.push(text.slice(i, i + size))
+  return out
+}

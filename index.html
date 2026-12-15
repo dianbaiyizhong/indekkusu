@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' http: https: ws: ; worker-src 'self' blob:;" />
+    <title>Indekkusu</title>
+    <script>
+      // 首帧防闪烁：在样式生效前应用已缓存的主题（真实值由 App 启动后用 IPC 校正）
+      try {
+        var t = localStorage.getItem('indekkusu-theme');
+        document.documentElement.dataset.theme = (t === 'light' || t === 'dark') ? t : 'dark';
+        var o = localStorage.getItem('indekkusu-opacity-v2');
+        if (o !== null) {
+          var ov = Math.max(0.06, Math.min(1, Number(o) || 0.06));
+          document.documentElement.style.setProperty('--backdrop-opacity', String(ov));
+        }
+      } catch (e) {}
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/renderer/main.tsx"></script>
+  </body>
+</html>

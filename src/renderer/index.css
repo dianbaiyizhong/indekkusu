@@ -1,0 +1,341 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+/* Streamdown 的样式类在 node_modules 产物里，Tailwind v4 需显式扫描 */
+@source "../../node_modules/streamdown/dist/*.js";
+@source "../../node_modules/@streamdown/code/dist/*.js";
+
+/* Tailwind 的 dark: 变体跟随应用主题（html[data-theme]），而不是系统 prefers-color-scheme：
+   应用默认深色，仅 data-theme='light' 时为浅色。Streamdown 的 Shiki 双主题
+   （dark:text-[var(--shiki-dark,…)] 等）依赖 dark: 类切换，若不同步就会在
+   系统浅色 + 应用深色时出现「深色底浅色字」的代码块，黑暗模式下看不清。 */
+@custom-variant dark (&:where(html:not([data-theme='light']), html:not([data-theme='light']) *));
+
+/* ============================================================
+   shadcn/ui (New York) 深色科技风主题 — CSS 变量
+   以 zinc 为底、紫蓝为主色，Linear / Cursor 风格
+   ============================================================ */
+:root {
+  color-scheme: dark;
+
+  --radius: 0.75rem;
+
+  --background: oklch(0.145 0.012 275);
+  --foreground: oklch(0.965 0.005 275);
+  --card: oklch(0.185 0.014 275);
+  --card-foreground: oklch(0.965 0.005 275);
+  --popover: oklch(0.20 0.016 275);
+  --popover-foreground: oklch(0.965 0.005 275);
+  --primary: oklch(0.67 0.19 285);
+  --primary-foreground: oklch(0.99 0 0);
+  --secondary: oklch(0.25 0.02 275);
+  --secondary-foreground: oklch(0.965 0.005 275);
+  --muted: oklch(0.24 0.016 275);
+  --muted-foreground: oklch(0.66 0.02 275);
+  --accent: oklch(0.28 0.03 285);
+  --accent-foreground: oklch(0.975 0.005 275);
+  --destructive: oklch(0.62 0.21 25);
+  --border: oklch(0.31 0.018 275);
+  --input: oklch(0.31 0.018 275);
+  --ring: oklch(0.67 0.19 285);
+
+  --chart-1: oklch(0.67 0.19 285);
+  --chart-2: oklch(0.70 0.15 320);
+  --chart-3: oklch(0.72 0.14 225);
+  --chart-4: oklch(0.75 0.13 150);
+  --chart-5: oklch(0.78 0.14 85);
+
+  --sidebar: oklch(0.165 0.013 275);
+  --sidebar-foreground: oklch(0.965 0.005 275);
+  --sidebar-primary: oklch(0.67 0.19 285);
+  --sidebar-primary-foreground: oklch(0.99 0 0);
+  --sidebar-accent: oklch(0.25 0.025 285);
+  --sidebar-accent-foreground: oklch(0.975 0.005 275);
+  --sidebar-border: oklch(0.28 0.018 275);
+  --sidebar-ring: oklch(0.67 0.19 285);
+}
+
+/* 浅色主题：仅覆盖颜色变量，样式结构完全共用 */
+html[data-theme='light'] {
+  color-scheme: light;
+
+  --background: oklch(0.985 0.002 275);
+  --foreground: oklch(0.20 0.015 275);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.20 0.015 275);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.20 0.015 275);
+  --primary: oklch(0.55 0.20 285);
+  --primary-foreground: oklch(0.99 0 0);
+  --secondary: oklch(0.96 0.008 275);
+  --secondary-foreground: oklch(0.24 0.015 275);
+  --muted: oklch(0.96 0.008 275);
+  --muted-foreground: oklch(0.48 0.02 275);
+  --accent: oklch(0.94 0.02 285);
+  --accent-foreground: oklch(0.24 0.015 275);
+  --destructive: oklch(0.58 0.22 25);
+  --border: oklch(0.90 0.01 275);
+  --input: oklch(0.90 0.01 275);
+  --ring: oklch(0.55 0.20 285);
+
+  --chart-1: oklch(0.55 0.20 285);
+  --chart-2: oklch(0.60 0.16 320);
+  --chart-3: oklch(0.62 0.15 225);
+  --chart-4: oklch(0.65 0.13 150);
+  --chart-5: oklch(0.68 0.14 85);
+
+  --sidebar: oklch(0.97 0.005 275);
+  --sidebar-foreground: oklch(0.22 0.015 275);
+  --sidebar-primary: oklch(0.55 0.20 285);
+  --sidebar-primary-foreground: oklch(0.99 0 0);
+  --sidebar-accent: oklch(0.94 0.02 285);
+  --sidebar-accent-foreground: oklch(0.24 0.015 275);
+  --sidebar-border: oklch(0.90 0.01 275);
+  --sidebar-ring: oklch(0.55 0.20 285);
+}
+
+
+@theme inline {
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+    box-sizing: border-box;
+  }
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    overflow: hidden;
+  }
+  body {
+    @apply text-foreground antialiased;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    font-synthesis: none;
+    text-rendering: optimizeLegibility;
+    /* 网页层透明，让桌面从窗口底层透出；切勿在此设背景色。 */
+    background: transparent;
+  }
+}
+
+/* ============================================================
+   背景：只有一层纯色遮罩，唯一透明度来源是 --backdrop-opacity
+   6% = 桌面最大透出（低于此值文字发虚，故设下限）；100% = 纯色完全盖住桌面。没有模糊/磨砂/反光。
+   ============================================================ */
+html,
+body,
+#root {
+  background: transparent;
+}
+
+.window-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background: var(--background);
+  opacity: var(--backdrop-opacity, 0.06);
+  transition: opacity 0.12s ease-out;
+}
+
+/* 标题栏 / 侧边栏：与背景共用同一个 --backdrop-opacity，纯色半透明，无模糊/高光/阴影 */
+.chrome-panel {
+  background: color-mix(in oklab, var(--sidebar) calc(var(--backdrop-opacity, 0.06) * 100%), transparent);
+}
+
+/* 内容区卡片/面板：同样只由窗口不透明度决定底色，6% 时卡片底最大程度透出。
+   只改底色，不改文字/按钮本身；无模糊、无阴影。 */
+.surface {
+  background-color: color-mix(in oklab, var(--card) calc(var(--backdrop-opacity, 0.06) * 100%), transparent) !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  box-shadow: none !important;
+}
+
+/* 全应用不再使用任何磨砂/背景模糊（弹窗遮罩、图表浮层等一并关掉） */
+* {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+.titlebar-drag {
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+.titlebar-no-drag {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: oklch(0.45 0.02 275 / 0.4);
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: oklch(0.55 0.03 285 / 0.6);
+  background-clip: content-box;
+}
+
+/* 透明度滑块：深浅主题通用，紫色轨道 */
+.opacity-range {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 5px;
+  border-radius: 9999px;
+  background: color-mix(in oklab, var(--color-primary) 25%, var(--color-muted));
+  outline: none;
+}
+.opacity-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--color-primary);
+  border: 2px solid var(--color-background);
+  box-shadow: 0 0 0 1px color-mix(in oklab, var(--color-primary) 50%, transparent), 0 1px 4px rgba(0, 0, 0, 0.3);
+  cursor: pointer;
+}
+.opacity-range::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--color-primary);
+  border: 2px solid var(--color-background);
+  cursor: pointer;
+}
+
+@keyframes message-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.message-in { animation: message-in 0.28s cubic-bezier(0.22, 1, 0.36, 1) both; }
+
+@keyframes pulse-dot {
+  0%, 80%, 100% { opacity: 0.25; transform: translateY(0); }
+  40% { opacity: 1; transform: translateY(-3px); }
+}
+.typing-dot { animation: pulse-dot 1.1s infinite ease-in-out; }
+
+.caret::after {
+  content: "";
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: -2px;
+  background: currentColor;
+  animation: caret-blink 1s step-end infinite;
+}
+@keyframes caret-blink { 50% { opacity: 0; } }
+
+/* ============================================================
+   AI Elements · Response：Markdown 排版（深浅主题通用）
+   ============================================================ */
+.ai-response {
+  color: var(--foreground);
+  font-size: 13px;
+  line-height: 1.8;
+  overflow-wrap: anywhere;
+}
+.ai-response > * + * { margin-top: 0.7em; }
+.ai-response h1, .ai-response h2, .ai-response h3, .ai-response h4 {
+  font-weight: 650;
+  line-height: 1.4;
+  letter-spacing: -0.01em;
+}
+.ai-response h1 { font-size: 1.25em; }
+.ai-response h2 { font-size: 1.15em; }
+.ai-response h3 { font-size: 1.05em; }
+.ai-response ul, .ai-response ol { padding-left: 1.5em; }
+.ai-response ul { list-style: disc; }
+.ai-response ol { list-style: decimal; }
+.ai-response li { margin: 0.2em 0; }
+.ai-response li > ul, .ai-response li > ol { margin-top: 0.2em; }
+.ai-response p { margin: 0; }
+.ai-response strong { font-weight: 650; }
+.ai-response a { color: var(--primary); text-decoration: underline; text-underline-offset: 2px; }
+.ai-response blockquote {
+  border-left: 3px solid color-mix(in oklab, var(--primary) 60%, transparent);
+  padding-left: 0.8em;
+  color: var(--muted-foreground);
+}
+.ai-response hr { border: 0; border-top: 1px solid var(--border); }
+.ai-response code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.9em;
+  border-radius: 4px;
+  background: color-mix(in oklab, var(--primary) 10%, var(--muted));
+  padding: 1px 4px;
+}
+.ai-response pre {
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 0.65rem;
+  background: color-mix(in oklab, var(--muted) 65%, transparent);
+  padding: 0.75rem 0.9rem;
+  line-height: 1.65;
+}
+.ai-response pre code { background: transparent; padding: 0; font-size: 11.5px; }
+.ai-response table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.ai-response th, .ai-response td { border: 1px solid var(--border); padding: 5px 9px; text-align: left; }
+.ai-response th { background: var(--muted); font-weight: 600; }
+.ai-cite {
+  display: inline-block;
+  margin: 0 1px;
+  border-radius: 4px;
+  background: color-mix(in oklab, var(--primary) 16%, transparent);
+  padding: 0 4px;
+  font-size: 0.86em;
+  font-weight: 650;
+  color: var(--primary);
+}
+

@@ -1,0 +1,23 @@
+appId: com.indekkusu.desktop
+productName: Indekkusu
+copyright: Copyright © 2026 Indekkusu
+directories:
+  output: release-portable
+  buildResources: build
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - package.json
+asar: true
+extraResources:
+  - from: node_modules/sql.js/dist/sql-wasm.wasm
+    to: sql-wasm.wasm
+  - from: data/lexicon/indekkusu.db
+    to: lexicon/indekkusu.db
+win:
+  icon: build/icon.ico
+  target:
+    - target: portable
+      arch:
+        - x64
+  artifactName: ${productName}-${version}-win-x64-portable.exe
