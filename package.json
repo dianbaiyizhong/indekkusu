@@ -5,8 +5,10 @@
   "description": "本地知识库 AI 智能体桌面应用 - Electron + React + shadcn/ui",
   "main": "dist-electron/main/index.js",
   "scripts": {
+    "predev": "tsc -p tsconfig.node.json",
     "dev": "concurrently -k -n vite,electron -c cyan,green \"npm:dev:vite\" \"npm:dev:electron\"",
     "dev:vite": "vite",
+    "predev:electron": "tsc -p tsconfig.node.json",
     "dev:electron": "wait-on http://127.0.0.1:5173 && electron .",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.node.json --noEmit",
     "build": "tsc -p tsconfig.node.json && vite build",
