@@ -588,8 +588,8 @@ export interface ChunkRow {
 }
 
 export function getChunksByKb(kbId: string): ChunkRow[] {
-  // 只让 Markdown / Word 文档进入检索索引与术语出处：
-  // 历史遗留的 text / 源码类型文档仍保留在库里，但不参与检索、扫描与图谱。
+  // 只让 Markdown / Word / 源码文档进入检索索引与术语出处（与 INDEXABLE_DOC_TYPES 对齐）：
+  // 仅历史遗留的其它类型（如 text）仍留在库里但不参与检索、扫描与图谱。
   const placeholders = INDEXABLE_DOC_TYPES.map(() => '?').join(',')
   return all(`
     SELECT c.id, c.document_id AS documentId, d.name AS documentName, c.content, c.ordinal
@@ -1000,7 +1000,7 @@ export function replaceTermOccurrences(rows: Omit<TermOccurrence, 'id'>[]): void
 
 export function listTermOccurrences(termId?: string, limit?: number): TermOccurrence[] {
   // 系统词条的 term_id 是 sys:<term>，不在用户库 terms 表里；普通用户词条仍走 JOIN。
-  // 再用 documents.type 过滤：历史遗留的 text / 源码文档不参与检索，其出处也不该出现在图谱与详情里。
+  // 再用 documents.type 过滤：仅历史遗留的其它类型（如 text）不参与检索，其出处也不该出现在图谱与详情里；源码文档正常参与。
   // 已按 count DESC 排序，limit 用于大库截断（几十万行整包读入内存会拖垮主进程）。
   const types = INDEXABLE_DOC_TYPES.map(() => '?').join(',')
   const select = `SELECT o.*, COALESCE(t.term, CASE WHEN o.term_id LIKE 'sys:%' THEN SUBSTR(o.term_id, 5) END, '') AS term

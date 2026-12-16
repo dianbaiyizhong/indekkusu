@@ -25,6 +25,12 @@ interface Props {
   onAskQuestion: (question: string) => void
 }
 
+/**
+ * 参与检索的文档类型，镜像 documents.ts 的 INDEXABLE_DOC_TYPES（渲染层无法直接导入主进程模块）。
+ * docx / markdown / code 都进检索；只有历史遗留的其它类型（如 text）才是不参与检索的旧格式。
+ */
+const INDEXABLE_DOC_TYPES = new Set(['docx', 'markdown', 'code'])
+
 const SOURCE_HINT: Record<KnowledgeSourceType, string> = {
   manual: '随时拖拽 Markdown / Word / 源码文件到页面内导入',
   'local-docs': '自动遍历目录下的 Markdown / Word 与源码、配置文件，忽略依赖与构建目录',
@@ -489,7 +495,7 @@ export default function KnowledgePage({ kbId, onSelectKb, notify, onAskQuestion 
                       )}
                       <div className="space-y-2">
                         {pagedDocs.map((doc) => {
-                          const isLegacy = doc.type !== 'docx' && doc.type !== 'markdown'
+                          const isLegacy = !INDEXABLE_DOC_TYPES.has(doc.type)
                           return (
                             <div
                               key={doc.id}

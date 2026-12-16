@@ -45,8 +45,31 @@ const MAX_FILE_BYTES = 2 * 1024 * 1024
 
 const CODE_EXT_SET = new Set(CODE_EXTENSIONS)
 
-/** 噪声文件：锁文件、压缩产物、source map，进了索引只会污染检索结果 */
-const NOISE_FILE = /(^|\/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|composer\.lock|cargo\.lock|go\.sum)$|\.min\.(js|css)$|\.map$/i
+/**
+ * 噪声文件：锁文件、前端压缩/打包产物、source map，进了索引只会污染检索结果。
+ * - 压缩产物：*.min.js / *.min.css / *.min.mjs 等（大小写不敏感）
+ * - 打包产物：bundle/vendor/chunk-vendors/polyfills/runtime.<hash>.js|css
+ *   只匹配带较长 hash 后缀的（≥6 位），避免误伤 vendor.js / runtime.js / bundle.js 这类手写源码。
+ *   带 hash 的构建产物（如 index-B5_JiAZV.js）通常由 dist/build 目录过滤（IGNORED_DIRS）覆盖。
+ */
+const NOISE_FILE = new RegExp(
+  [
+    '(^|/)(package-lock\\.json|yarn\\.lock|pnpm-lock\\.yaml|composer\\.lock|cargo\\.lock|go\\.sum)$',
+    '\\.min\\.(js|jsx|mjs|cjs|ts|tsx|css|scss|less)$',
+    '\\.map$',
+    '(^|/)(bundle|vendor|chunk-vendors|polyfills|runtime)\\.[a-z0-9_-]{6,}\\.(js|css)$',
+  ].join('|'),
+  'i',
+)
+
+/**
+ * 相对路径中是否含有应忽略的目录段（依赖/构建产物/版本控制/隐藏目录）。
+ * 供远端仓库导入（GitHub 文件树）等无法复用 walkDirectory 的场景统一调用，
+ * 避免构建产物（dist 里带 hash 的 js/css）绕过过滤进入索引。
+ */
+export function isIgnoredPath(relPath: string): boolean {
+  return relPath.split(/[\\/]/).some((seg) => seg.startsWith('.') || IGNORED_DIRS.has(seg.toLowerCase()))
+}
 
 /** Markdown / Word(.docx) / 源码与配置；其它（含无扩展名文件、锁文件）一律返回 null */
 export function detectDocType(filePath: string): DocType | null {

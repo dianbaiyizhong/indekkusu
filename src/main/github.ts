@@ -5,7 +5,7 @@
  */
 import { net } from 'electron'
 import { getSetting, setSetting } from './db'
-import { detectDocType } from './documents'
+import { detectDocType, isIgnoredPath } from './documents'
 
 const TOKEN_KEY = 'githubToken'
 const CLIENT_ID_KEY = 'githubClientId'
@@ -227,6 +227,8 @@ export async function listRepoFiles(owner: string, repo: string, branch: string)
   for (const item of (data.tree ?? []) as any[]) {
     if (item.type !== 'blob') continue
     if (item.size > 1024 * 1024) continue
+    // 忽略依赖/构建/版本控制目录，避免 dist 等产物里的压缩 js/css 进入索引
+    if (isIgnoredPath(item.path)) continue
     if (!detectDocType(item.path)) continue
     files.push({ path: item.path, size: item.size ?? 0 })
     if (files.length >= 2000) break
