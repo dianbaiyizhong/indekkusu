@@ -58,17 +58,9 @@ function categoryColors(name: PaletteName, theme: ThemeMode): string[] {
  * 同一张贴图全图共享一个图集槽，不会随节点数线性增长。
  */
 const TILE_SIZE = 128
-/**
- * logo 在贴图中心区域的占比。节点是贴图的内切圆，logo 边长占比需 ≤ 1/√2
- * (≈0.707) 才能让方形四角不被圆裁掉；取 0.68 留出约 16% 的分类色圆环。
- * 由于烘焙是按比例的，任意 symbolSize 下 logo 都居中且随节点直径等比缩放。
- */
-const LOGO_CONTENT_RATIO = 0.68
 const tileCache = new Map<string, string>()
 /** 已解码的 logo data URI → HTMLImageElement（异步预加载，避免烘焙时重复解码） */
 const logoCache = new Map<string, Promise<HTMLImageElement | null>>()
-/** logo data URI → 实际不透明内容边界（裁掉透明留白，让视觉重心真正居中） */
-const logoBoundsCache = new Map<string, { x: number; y: number; w: number; h: number }>()
 
 function loadLogo(src: string): Promise<HTMLImageElement | null> {
   let p = logoCache.get(src)
@@ -109,49 +101,7 @@ function glyphTile(name: string, color: string): string {
   return uri
 }
 
-/**
- * 求 logo 真正有内容的矩形（alpha 通道包围盒）。很多图标自带不对称透明留白，
- * 若按图片外接矩形 cover，视觉重心会偏离圆心；裁掉透明边后再居中才对齐。
- * 为省算力，检测时把图缩到最长边 ≤ 96px，再按比例映射回原图坐标。
- */
-function logoContentBounds(img: HTMLImageElement, src: string) {
-  const cached = logoBoundsCache.get(src)
-  if (cached) return cached
-  const full = { x: 0, y: 0, w: img.naturalWidth || img.width, h: img.naturalHeight || img.height }
-  try {
-    const scale = Math.min(1, 96 / Math.max(full.w, full.h, 1))
-    const sw = Math.max(1, Math.round(full.w * scale))
-    const sh = Math.max(1, Math.round(full.h * scale))
-    const cv = document.createElement('canvas')
-    cv.width = sw
-    cv.height = sh
-    const ctx = cv.getContext('2d', { willReadFrequently: true })!
-    ctx.drawImage(img, 0, 0, sw, sh)
-    const { data } = ctx.getImageData(0, 0, sw, sh)
-    let minX = sw, minY = sh, maxX = -1, maxY = -1
-    for (let y = 0; y < sh; y++) {
-      for (let x = 0; x < sw; x++) {
-        if (data[(y * sw + x) * 4 + 3] > 8) {
-          if (x < minX) minX = x
-          if (x > maxX) maxX = x
-          if (y < minY) minY = y
-          if (y > maxY) maxY = y
-        }
-      }
-    }
-    const bounds = maxX >= 0 && maxY >= 0
-      ? { x: minX / scale, y: minY / scale, w: (maxX - minX + 1) / scale, h: (maxY - minY + 1) / scale }
-      : full
-    logoBoundsCache.set(src, bounds)
-    return bounds
-  } catch {
-    // 跨域等导致 getImageData 失败时退回整图，仍可正常显示
-    logoBoundsCache.set(src, full)
-    return full
-  }
-}
-
-/** 有 logo 节点：分类底色打底，再把 logo 按内容边界 cover 居中画进内缩方形 */
+/** 有 logo 节点：分类底色打底，再把 logo 居中 cover 裁成方形 */
 function logoTile(img: HTMLImageElement, src: string, color: string): string {
   const key = `logo|${color}|${src}`
   const hit = tileCache.get(key)
@@ -161,13 +111,9 @@ function logoTile(img: HTMLImageElement, src: string, color: string): string {
   const ctx = cv.getContext('2d')!
   ctx.fillStyle = color
   ctx.fillRect(0, 0, TILE_SIZE, TILE_SIZE)
-  const b = logoContentBounds(img, src)
-  const side = Math.min(b.w, b.h) || 1
-  const sx = b.x + (b.w - side) / 2
-  const sy = b.y + (b.h - side) / 2
-  const inset = TILE_SIZE * (1 - LOGO_CONTENT_RATIO) / 2
-  ctx.drawImage(img, sx, sy, side, side,
-    inset, inset, TILE_SIZE - inset * 2, TILE_SIZE - inset * 2)
+  const side = Math.min(img.width, img.height) || 1
+  ctx.drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side,
+    0, 0, TILE_SIZE, TILE_SIZE)
   const uri = cv.toDataURL('image/png')
   tileCache.set(key, uri)
   return uri
