@@ -58,9 +58,17 @@ function categoryColors(name: PaletteName, theme: ThemeMode): string[] {
  * 同一张贴图全图共享一个图集槽，不会随节点数线性增长。
  */
 const TILE_SIZE = 128
+/**
+ * logo 在贴图中心区域的占比。节点是贴图的内切圆，logo 边长占比需 ≤ 1/√2
+ * (≈0.707) 才能让方形四角不被圆裁掉；取 0.68 留出约 16% 的分类色圆环。
+ * 由于烘焙是按比例的，任意 symbolSize 下 logo 都居中且随节点直径等比缩放。
+ */
+const LOGO_CONTENT_RATIO = 0.68
 const tileCache = new Map<string, string>()
 /** 已解码的 logo data URI → HTMLImageElement（异步预加载，避免烘焙时重复解码） */
 const logoCache = new Map<string, Promise<HTMLImageElement | null>>()
+/** logo data URI → 实际不透明内容边界（裁掉透明留白，让视觉重心真正居中） */
+const logoBoundsCache = new Map<string, { x: number; y: number; w: number; h: number }>()
 
 function loadLogo(src: string): Promise<HTMLImageElement | null> {
   let p = logoCache.get(src)
@@ -101,7 +109,49 @@ function glyphTile(name: string, color: string): string {
   return uri
 }
 
-/** 有 logo 节点：分类底色打底，再把 logo 居中 cover 裁成方形 */
+/**
+ * 求 logo 真正有内容的矩形（alpha 通道包围盒）。很多图标自带不对称透明留白，
+ * 若按图片外接矩形 cover，视觉重心会偏离圆心；裁掉透明边后再居中才对齐。
+ * 为省算力，检测时把图缩到最长边 ≤ 96px，再按比例映射回原图坐标。
+ */
+function logoContentBounds(img: HTMLImageElement, src: string) {
+  const cached = logoBoundsCache.get(src)
+  if (cached) return cached
+  const full = { x: 0, y: 0, w: img.naturalWidth || img.width, h: img.naturalHeight || img.height }
+  try {
+    const scale = Math.min(1, 96 / Math.max(full.w, full.h, 1))
+    const sw = Math.max(1, Math.round(full.w * scale))
+    const sh = Math.max(1, Math.round(full.h * scale))
+    const cv = document.createElement('canvas')
+    cv.width = sw
+    cv.height = sh
+    const ctx = cv.getContext('2d', { willReadFrequently: true })!
+    ctx.drawImage(img, 0, 0, sw, sh)
+    const { data } = ctx.getImageData(0, 0, sw, sh)
+    let minX = sw, minY = sh, maxX = -1, maxY = -1
+    for (let y = 0; y < sh; y++) {
+      for (let x = 0; x < sw; x++) {
+        if (data[(y * sw + x) * 4 + 3] > 8) {
+          if (x < minX) minX = x
+          if (x > maxX) maxX = x
+          if (y < minY) minY = y
+          if (y > maxY) maxY = y
+        }
+      }
+    }
+    const bounds = maxX >= 0 && maxY >= 0
+      ? { x: minX / scale, y: minY / scale, w: (maxX - minX + 1) / scale, h: (maxY - minY + 1) / scale }
+      : full
+    logoBoundsCache.set(src, bounds)
+    return bounds
+  } catch {
+    // 跨域等导致 getImageData 失败时退回整图，仍可正常显示
+    logoBoundsCache.set(src, full)
+    return full
+  }
+}
+
+/** 有 logo 节点：分类底色打底，再把 logo 按内容边界 cover 居中画进内缩方形 */
 function logoTile(img: HTMLImageElement, src: string, color: string): string {
   const key = `logo|${color}|${src}`
   const hit = tileCache.get(key)
@@ -111,9 +161,13 @@ function logoTile(img: HTMLImageElement, src: string, color: string): string {
   const ctx = cv.getContext('2d')!
   ctx.fillStyle = color
   ctx.fillRect(0, 0, TILE_SIZE, TILE_SIZE)
-  const side = Math.min(img.width, img.height) || 1
-  ctx.drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side,
-    0, 0, TILE_SIZE, TILE_SIZE)
+  const b = logoContentBounds(img, src)
+  const side = Math.min(b.w, b.h) || 1
+  const sx = b.x + (b.w - side) / 2
+  const sy = b.y + (b.h - side) / 2
+  const inset = TILE_SIZE * (1 - LOGO_CONTENT_RATIO) / 2
+  ctx.drawImage(img, sx, sy, side, side,
+    inset, inset, TILE_SIZE - inset * 2, TILE_SIZE - inset * 2)
   const uri = cv.toDataURL('image/png')
   tileCache.set(key, uri)
   return uri
@@ -699,13 +753,17 @@ export function TermGraphChart({ graph, theme, paletteName, layoutType, onPick }
       y: (e.clientY - rect.top) * (cv.height / rect.height),
     }
   }
-  /** 把某个图坐标点作为视野中心（Sigma 的 camera.x/y 即视口中心的 framed 图坐标） */
+  /** 把某个图坐标点作为视野中心。
+   *  Sigma 的 camera.x/y 是「视口中心对应的 framed 图坐标」（~[0,1]），
+   *  必须用 graphToFramedGraph 换算；不能用 graphToViewport 的屏幕像素除以尺寸——
+   *  屏幕 y 轴朝下、framed y 轴朝上，两者混用会让垂直方向定位上下颠倒。 */
   const centerOnGraphPoint = (gx: number, gy: number, duration = 180) => {
     const r = rendererRef.current
     if (!r) return
-    const vp = r.graphToViewport({ x: gx, y: gy })
-    const dims = r.getDimensions()
-    void r.getCamera().animate({ x: vp.x / dims.width, y: vp.y / dims.height }, { duration })
+    const f = r.graphToFramedGraph({ x: gx, y: gy })
+    const target = { x: f.x, y: f.y }
+    if (duration > 0) void r.getCamera().animate(target, { duration })
+    else r.getCamera().setState(target)
   }
 
   const onMiniPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -724,7 +782,14 @@ export function TermGraphChart({ graph, theme, paletteName, layoutType, onPick }
     // 点在视口框外：先把视野中心跳到该点，拖拽就从这里继续
     const box = miniRectRef.current
     const inBox = mx >= box.x && mx <= box.x + box.w && my >= box.y && my <= box.y + box.h
-    if (!inBox) centerOnGraphPoint(gp.x, gp.y, 120)
+    if (!inBox) {
+      // 立即跳转（duration=0），随后把起始相机同步到跳转后的状态，
+      // 否则拖拽 delta 会叠加到一个过期起点上，产生跳变。
+      centerOnGraphPoint(gp.x, gp.y, 0)
+      const cam2 = r.getCamera().getState()
+      miniDragRef.current.startCamX = cam2.x
+      miniDragRef.current.startCamY = cam2.y
+    }
   }
 
   const onMiniPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -733,15 +798,15 @@ export function TermGraphChart({ graph, theme, paletteName, layoutType, onPick }
     if (!drag || !r) return
     const { x: mx, y: my } = miniEventPos(e)
     const gp = miniToGraph(mx, my)
-    // 图坐标位移 → camera 位移：camera.x/y 每 +1 对应整张图的 framed 宽度/高度，
-    // 而一次「把鼠标指向的图点移到中心」的位移量，正好等于 (当前指向点 - 起始指向点) 对应的视口比例。
-    // 用 graphToViewport 把两个图点转成视口坐标再归一，和点击定位用同一套数学，保证连续。
-    const startVp = r.graphToViewport({ x: drag.startGraphX, y: drag.startGraphY })
-    const curVp = r.graphToViewport({ x: gp.x, y: gp.y })
-    const dims = r.getDimensions()
+    // 视口要跟着鼠标走：鼠标在鸟瞰图上移动了 (gp - startGraph)，就把相机中心
+    // 平移同样的图坐标距离。camera.x/y 与 framed 图坐标同向（y 朝上），
+    // 所以两端都用 graphToFramedGraph 换算后相减，x/y 都不需要额外取反。
+    // 关键：绝不能用 graphToViewport（屏幕像素 y 朝下）——那会让垂直拖动反向。
+    const startF = r.graphToFramedGraph({ x: drag.startGraphX, y: drag.startGraphY })
+    const curF = r.graphToFramedGraph({ x: gp.x, y: gp.y })
     r.getCamera().setState({
-      x: drag.startCamX + (curVp.x - startVp.x) / dims.width,
-      y: drag.startCamY + (curVp.y - startVp.y) / dims.height,
+      x: drag.startCamX + (curF.x - startF.x),
+      y: drag.startCamY + (curF.y - startF.y),
     })
     drag.moved = true
   }

@@ -400,7 +400,7 @@ export default function TermsPage({ notify }: Props) {
         ))}
       </div>
 
-      <div className="flex shrink-0 flex-col gap-1.5">
+      {/* <div className="flex shrink-0 flex-col gap-1.5">
         <div className="flex shrink-0 items-start gap-2 rounded-lg border border-border/50 bg-background/25 px-3 py-2 text-[10px] leading-relaxed text-muted-foreground">
           <Database className="mt-0.5 size-3 shrink-0 text-primary" />
           <div className="min-w-0 flex-1">
@@ -416,7 +416,7 @@ export default function TermsPage({ notify }: Props) {
           <CircleAlert className="mt-0.5 size-3 shrink-0" />
           <span>系统词典是开发者内置发布物：每次启动都会用随包内置库整文件覆盖到 <code>userData/lexicon/</code>，改它下次启动会被还原。自己的词请写进用户词典；用户库（此文件路径）不会被覆盖。直接改库请先完全退出应用，改完点「重建出处」。</span>
         </div>
-      </div>
+      </div> */}
 
       {/* 主区：左（Tab 菜单：关系图谱 / 词典表）+ 右（出处详情） */}
       <div className="flex min-h-0 flex-1 gap-3">
