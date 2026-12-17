@@ -19,8 +19,11 @@ export type ThemeChoice = 'dark' | 'light'
 /** 窗口不透明度下限：6%（再低文字会压在桌面纹理上发虚），1 = 完全不透明 */
 export const MIN_OPACITY = 0.06
 
+/** 首次启动默认不透明度：80%（桌面仍能透出两成，文字又足够清晰） */
+export const DEFAULT_OPACITY = 0.8
+
 function clampOpacity(value: number): number {
-  if (!Number.isFinite(value)) return MIN_OPACITY
+  if (!Number.isFinite(value)) return DEFAULT_OPACITY
   return Math.min(1, Math.max(MIN_OPACITY, value))
 }
 
@@ -34,10 +37,10 @@ export function applyTheme(theme: ThemeChoice): ThemeChoice {
   return next
 }
 
-/** 读取窗口不透明度（0.06~1，值越大桌面透出越少；默认 6% = 最透） */
+/** 读取窗口不透明度（0.06~1，值越大桌面透出越少；首次启动默认 80%） */
 export function readOpacity(): number {
   const saved = getSetting(OPACITY_KEY)
-  return clampOpacity(saved === null ? MIN_OPACITY : Number(saved))
+  return clampOpacity(saved === null ? DEFAULT_OPACITY : Number(saved))
 }
 
 /** 仅持久化偏好；实际视觉由渲染层 CSS 变量 --backdrop-opacity 控制（纯色遮罩） */

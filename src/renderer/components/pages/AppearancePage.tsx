@@ -7,7 +7,7 @@ import { api, errorMessage, unwrap } from '../../api'
 
 export default function AppearancePage({ notify }: { notify: (msg: string, kind?: 'ok' | 'err') => void }) {
   const [theme, setTheme] = useState<'dark' | 'light'>('dark')
-  const [opacity, setOpacity] = useState(0.06)
+  const [opacity, setOpacity] = useState(0.8)
 
   useEffect(() => {
     void api.window.getTheme().then((r) => { if (r.ok && r.data) setTheme(r.data) })

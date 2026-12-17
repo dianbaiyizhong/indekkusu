@@ -1,9 +1,22 @@
 /**
- * G6 v5 内置布局清单与默认参数。
- * 清单与 @antv/g6 注册表 layout 的键一一对应（共 19 种），供图谱工具条选择。
+ * 布局算法清单与默认参数（共 19 种），供图谱工具条选择。
+ * 布局由 @antv/layout 计算，渲染由 Sigma.js 负责；这里只描述算法的输入结构与参数。
  */
-import type { EdgeData, NodeData } from '@antv/g6'
 import type { TermGraphNode } from '@/shared/types'
+
+/** 传给 @antv/layout 的最小节点结构（替代原 @antv/g6 的 NodeData 类型） */
+export interface LayoutNodeData {
+  id?: string
+  style?: { size?: number | number[] }
+  data?: unknown
+}
+
+/** 传给 @antv/layout 的最小边结构（替代原 @antv/g6 的 EdgeData 类型） */
+export interface LayoutEdgeData {
+  source?: string
+  target?: string
+  data?: unknown
+}
 
 export type GraphLayoutGroup = '力导向' | '环形/辐射' | '层次/树形' | '网格/坐标'
 
@@ -63,11 +76,11 @@ export function estimateLabelWidth(n?: TermGraphNode): number {
 
 export interface AdaptiveSizing {
   /** 布局用的碰撞尺寸：圆直径 + 标签宽度，把「文字」也纳入防重叠计算 */
-  nodeSize: (d: NodeData) => number
+  nodeSize: (d: LayoutNodeData) => number
   /** 按画布可分配面积与节点平均占位算出的自适应间距 */
   nodeSpacing: number
   /** 连线自然长度随两端节点占位变化 */
-  linkDistance: (edge: EdgeData, source: NodeData, target: NodeData) => number
+  linkDistance: (edge: LayoutEdgeData, source: LayoutNodeData, target: LayoutNodeData) => number
   nodeStrength: number
   edgeStrength: number
   gravity: number
@@ -89,7 +102,7 @@ export function adaptiveSizing(nodes: TermGraphNode[], width: number, height: nu
   const density = clamp(0.8, 1.55, Math.sqrt(count / 100))
   const avgD = nodes.reduce((a, n) => a + n.symbolSize, 0) / count
   const avgL = nodes.reduce((a, n) => a + estimateLabelWidth(n), 0) / count
-  const nodeSize = (d: NodeData) =>
+  const nodeSize = (d: LayoutNodeData) =>
     Number(d.style?.size ?? 20) + estimateLabelWidth(d.data as unknown as TermGraphNode | undefined)
   return {
     nodeSize,
@@ -118,7 +131,7 @@ export function graphLayoutOptions(
   const density = clamp(0.8, 1.55, Math.sqrt(nodeCount / 100))
   const base = {
     type,
-    nodeSize: (d: NodeData) => Number(d.style?.size ?? 20),
+    nodeSize: (d: LayoutNodeData) => Number(d.style?.size ?? 20),
     width,
     height,
     center: [width / 2, height / 2],
@@ -196,7 +209,7 @@ export function graphLayoutOptions(
         cols: Math.max(4, Math.round(Math.sqrt(nodeCount * (width / height)))),
         padding: 20,
         // 蛇形默认按树路径排序，普通二部图没有路径 → 显式按 id 排序保证能出坐标
-        sortBy: (a: NodeData, b: NodeData) => (String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0),
+        sortBy: (a: LayoutNodeData, b: LayoutNodeData) => (String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0),
       }
     case 'random':
       return { ...base }

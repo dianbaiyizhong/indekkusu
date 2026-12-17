@@ -11,10 +11,8 @@
         var t = localStorage.getItem('indekkusu-theme');
         document.documentElement.dataset.theme = (t === 'light' || t === 'dark') ? t : 'dark';
         var o = localStorage.getItem('indekkusu-opacity-v2');
-        if (o !== null) {
-          var ov = Math.max(0.06, Math.min(1, Number(o) || 0.06));
-          document.documentElement.style.setProperty('--backdrop-opacity', String(ov));
-        }
+        var ov = o === null ? 0.8 : Math.max(0.06, Math.min(1, Number(o) || 0.8));
+        document.documentElement.style.setProperty('--backdrop-opacity', String(ov));
       } catch (e) {}
     </script>
   </head>

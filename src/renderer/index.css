@@ -173,19 +173,19 @@ body,
   z-index: 0;
   pointer-events: none;
   background: var(--background);
-  opacity: var(--backdrop-opacity, 0.06);
+  opacity: var(--backdrop-opacity, 0.8);
   transition: opacity 0.12s ease-out;
 }
 
 /* 标题栏 / 侧边栏：与背景共用同一个 --backdrop-opacity，纯色半透明，无模糊/高光/阴影 */
 .chrome-panel {
-  background: color-mix(in oklab, var(--sidebar) calc(var(--backdrop-opacity, 0.06) * 100%), transparent);
+  background: color-mix(in oklab, var(--sidebar) calc(var(--backdrop-opacity, 0.8) * 100%), transparent);
 }
 
 /* 内容区卡片/面板：同样只由窗口不透明度决定底色，6% 时卡片底最大程度透出。
    只改底色，不改文字/按钮本身；无模糊、无阴影。 */
 .surface {
-  background-color: color-mix(in oklab, var(--card) calc(var(--backdrop-opacity, 0.06) * 100%), transparent) !important;
+  background-color: color-mix(in oklab, var(--card) calc(var(--backdrop-opacity, 0.8) * 100%), transparent) !important;
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
   box-shadow: none !important;
