@@ -24,6 +24,7 @@ const api = {
     save: (cfg: unknown) => invoke('models:save', cfg),
     remove: (id: string) => invoke('models:delete', id),
     activate: (id: string) => invoke('models:activate', id),
+    fetchModels: (payload: { baseUrl: string; apiKey: string }) => invoke('models:fetchModels', payload),
   },
   skills: {
     list: () => invoke('skills:list'),

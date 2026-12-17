@@ -99,6 +99,8 @@ interface ElectronApi {
     save: (cfg: Omit<ModelConfig, 'id' | 'createdAt'> & { id?: string }) => Promise<IpcResult<ModelConfig>>
     remove: (id: string) => Promise<IpcResult<boolean>>
     activate: (id: string) => Promise<IpcResult<boolean>>
+    /** 拉取 OpenAI 兼容服务的 /models 列表（仅配置界面使用，不落库） */
+    fetchModels: (payload: { baseUrl: string; apiKey: string }) => Promise<IpcResult<string[]>>
   }
   skills: {
     list: () => Promise<IpcResult<Skill[]>>

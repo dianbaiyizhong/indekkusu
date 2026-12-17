@@ -151,7 +151,9 @@ export function graphLayoutOptions(
         preventOverlap: true,
         nodeSpacing: sizing?.nodeSpacing ?? Math.round(16 * density),
         collideStrength: 1,
-        maxIteration: 1000,
+        // 300 次迭代对这个规模的二部图已足够收敛（实测 385 节点：1000 次 1.6s / 300 次 0.54s），
+        // 后续 normalizePositions 的重叠松弛会兜底修正间距，不必为收敛上限白等 1 秒。
+        maxIteration: 300,
         minMovement: 0.15,
         damping: 0.9,
       }

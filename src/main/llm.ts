@@ -136,6 +136,55 @@ export async function* streamChat(
   }
 }
 
+/**
+ * 拉取 OpenAI 兼容服务的模型列表：GET {baseUrl}/models。
+ * 只取标准 data[].id（兼容返回字符串数组 / models 字段的变体），去重去空。
+ * 供配置界面「加载模型列表」使用，不落库，失败以 LlmError 抛给调用方展示。
+ */
+export async function fetchModelList(config: Pick<ModelConfig, 'baseUrl' | 'apiKey'>): Promise<string[]> {
+  const base = config.baseUrl.trim().replace(/\/+$/, '')
+  const url = /\/models$/.test(base) ? base : `${base}/models`
+
+  const headers: Record<string, string> = { Accept: 'application/json' }
+  const key = config.apiKey.trim()
+  if (key) headers.Authorization = `Bearer ${key}`
+
+  let response: Response
+  try {
+    response = await fetch(url, {
+      headers,
+      signal: AbortSignal.timeout(15000),
+    })
+  } catch (err: any) {
+    throw new LlmError(`无法连接模型服务：${err?.message ?? String(err)}`)
+  }
+
+  if (!response.ok) {
+    const detail = await response.text().catch(() => '')
+    throw new LlmError(`模型服务返回 ${response.status}：${detail.slice(0, 300)}`, response.status)
+  }
+
+  let json: any
+  try {
+    json = await response.json()
+  } catch {
+    throw new LlmError('模型服务返回的不是有效 JSON')
+  }
+
+  const rows: any[] = Array.isArray(json?.data)
+    ? json.data
+    : Array.isArray(json?.models) ? json.models : []
+  const ids: string[] = []
+  for (const m of rows) {
+    const id = typeof m === 'string' ? m : m?.id
+    if (typeof id === 'string' && id.trim().length > 0) ids.push(id.trim())
+  }
+
+  const unique = [...new Set(ids)]
+  if (unique.length === 0) throw new LlmError('模型服务未返回任何可用模型（请检查 Base URL 与密钥）')
+  return unique
+}
+
 export interface RagHit {
   documentName: string
   content: string

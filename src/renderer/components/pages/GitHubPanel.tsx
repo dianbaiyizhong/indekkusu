@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { GitBranch, LogIn, LogOut, RefreshCw, Loader2, KeyRound, ExternalLink, FolderGit2, LockKeyhole, Check, CheckSquare, Square, Download } from 'lucide-react'
+import { GitBranch, LogIn, LogOut, RefreshCw, Loader2, KeyRound, ExternalLink, FolderGit2, LockKeyhole, Check, CheckSquare, Square, Download, Search, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useImeGuard } from '@/lib/ime'
 import { Button } from '@/renderer/components/ui/button'
@@ -29,6 +29,8 @@ export default function GitHubPanel({
   const [device, setDevice] = useState<DeviceCodeInfo | null>(null)
   const [deviceMsg, setDeviceMsg] = useState('')
   const [repos, setRepos] = useState<GithubRepo[]>([])
+  /** 仓库列表搜索词：按仓库名 / owner / 描述过滤，避免几百个仓库里翻找 */
+  const [repoQuery, setRepoQuery] = useState('')
   const ime = useImeGuard()
   const [importing, setImporting] = useState<string | null>(null)
   /** panel 模式下勾选要批量导入的仓库（fullName 列表） */
@@ -164,9 +166,26 @@ export default function GitHubPanel({
     setSelected((prev) => prev.includes(fullName) ? prev.filter((x) => x !== fullName) : [...prev, fullName])
   }
 
-  const allSelected = repos.length > 0 && selected.length === repos.length
+  // 全选只作用于当前筛选出的仓库，避免搜索后一点全选把几百个仓库都勾上
+  /** 按仓库名 / owner / 描述 / 分支模糊匹配（大小写不敏感） */
+  const filteredRepos = useMemo(() => {
+    const q = repoQuery.trim().toLowerCase()
+    if (!q) return repos
+    return repos.filter((r) =>
+      r.fullName.toLowerCase().includes(q) ||
+      r.name.toLowerCase().includes(q) ||
+      r.owner.toLowerCase().includes(q) ||
+      r.description.toLowerCase().includes(q) ||
+      r.defaultBranch.toLowerCase().includes(q),
+    )
+  }, [repos, repoQuery])
+
+  const allFilteredSelected = filteredRepos.length > 0 && filteredRepos.every((r) => selected.includes(r.fullName))
   function toggleSelectAll() {
-    setSelected(allSelected ? [] : repos.map((r) => r.fullName))
+    const filteredNames = filteredRepos.map((r) => r.fullName)
+    setSelected((prev) => allFilteredSelected
+      ? prev.filter((name) => !filteredNames.includes(name))
+      : [...new Set([...prev, ...filteredNames])])
   }
 
   /** 批量导入：逐个仓库串行导入（整包归档 + 批量入库已经很快，串行更稳），实时显示进度 */
@@ -219,7 +238,11 @@ export default function GitHubPanel({
             <div className="flex items-center gap-1.5 text-xs font-medium">
               <FolderGit2 className="size-3.5 text-primary" />
               {isPicker ? '选择要导入的仓库' : '选择仓库导入'}
-              {repos.length > 0 && <span className="text-[10px] font-normal text-muted-foreground">· 共 {repos.length} 个</span>}
+              {repos.length > 0 && (
+                <span className="text-[10px] font-normal text-muted-foreground">
+                  · {repoQuery.trim() ? `筛出 ${filteredRepos.length} / ${repos.length}` : `共 ${repos.length}`} 个
+                </span>
+              )}
             </div>
             <div className="flex items-center gap-1">
               {repos.length > 0 && (
@@ -228,8 +251,8 @@ export default function GitHubPanel({
                     size="sm" variant="ghost" className="h-7 text-[11px]"
                     onClick={toggleSelectAll} disabled={!!batch}
                   >
-                    {allSelected ? <CheckSquare className="size-3" /> : <Square className="size-3" />}
-                    {allSelected ? '取消全选' : '全选'}
+                    {allFilteredSelected ? <CheckSquare className="size-3" /> : <Square className="size-3" />}
+                    {allFilteredSelected ? '取消全选' : '全选'}
                   </Button>
                   {!isPicker && (
                     <Button
@@ -248,6 +271,27 @@ export default function GitHubPanel({
               </Button>
             </div>
           </div>
+          {repos.length > 0 && (
+            <div className="relative mb-2">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                value={repoQuery}
+                onChange={(e) => setRepoQuery(e.target.value)}
+                placeholder="搜索仓库名 / 描述 / 分支…"
+                className="h-8 pl-8 pr-8 text-xs"
+                aria-label="搜索仓库"
+              />
+              {repoQuery && (
+                <button
+                  onClick={() => setRepoQuery('')}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:text-foreground"
+                  title="清除搜索"
+                >
+                  <X className="size-3.5" />
+                </button>
+              )}
+            </div>
+          )}
           {!isPicker && (batch || importing) && (() => {
             const title = batch
               ? <>正在导入 <span className="font-medium text-foreground">{batch.current}</span>（{batch.done + 1} / {batch.total}）</>
@@ -285,7 +329,12 @@ export default function GitHubPanel({
                 未找到仓库。确认令牌具备 repo 权限后点「刷新」。
               </div>
             )}
-            {repos.map((repo) => {
+            {repos.length > 0 && filteredRepos.length === 0 && (
+              <div className="rounded-lg border border-dashed border-border/70 p-5 text-center text-[11px] text-muted-foreground">
+                没有匹配「{repoQuery.trim()}」的仓库。
+              </div>
+            )}
+            {filteredRepos.map((repo) => {
               const checked = selected.includes(repo.fullName)
               return (
                 <div

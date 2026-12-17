@@ -10,7 +10,7 @@ import { Loader2 } from 'lucide-react'
 import Graph from 'graphology'
 import Sigma from 'sigma'
 import type { NodeDisplayData, EdgeDisplayData } from 'sigma/types'
-import { layerFill, pathLine } from 'sigma/rendering'
+import { pathLine } from 'sigma/rendering'
 import { layerImage } from '@sigma/node-image'
 import { layerBorder } from '@sigma/node-border'
 import { chartText, paletteColors, type PaletteName, type ThemeMode } from './palette'
@@ -42,6 +42,81 @@ const nextPaint = () => new Promise<void>((resolve) => {
 function categoryColors(name: PaletteName, theme: ThemeMode): string[] {
   const p = paletteColors(name, theme)
   return [p[0], p[4], p[9], p[6]]
+}
+
+/**
+ * 节点贴图：把「分类底色 + logo / 首字符」预先合成到一张不透明的方形 PNG。
+ *
+ * 为什么不用 Sigma 的 layerFill + layerImage 叠层：@sigma/node-image@4 的
+ * layerImage 与 layerFill 共用一张逐节点属性纹理时，部分节点会拿不到正确的
+ * atlas 纹理坐标，图片层被跳过，只剩 layerFill 的纯色圆（实测 300 节点里约
+ * 13% 变纯色）。改成「一张自带底色的完整贴图 + 单独的 layerImage」后不再有
+ * 叠层冲突，所有节点都能显示。
+ *
+ * 贴图按 (图标源|底色|首字符) 缓存：同一 logo 在不同分类色下各烘焙一次，
+ * 但节点数远多于组合数；@sigma/node-image 的图集又按 data URI 去重，
+ * 同一张贴图全图共享一个图集槽，不会随节点数线性增长。
+ */
+const TILE_SIZE = 128
+const tileCache = new Map<string, string>()
+/** 已解码的 logo data URI → HTMLImageElement（异步预加载，避免烘焙时重复解码） */
+const logoCache = new Map<string, Promise<HTMLImageElement | null>>()
+
+function loadLogo(src: string): Promise<HTMLImageElement | null> {
+  let p = logoCache.get(src)
+  if (p) return p
+  p = new Promise((resolve) => {
+    const img = new Image()
+    img.crossOrigin = 'anonymous'
+    img.onload = () => resolve(img)
+    img.onerror = () => resolve(null)
+    img.src = src
+  })
+  logoCache.set(src, p)
+  return p
+}
+
+/** 无 logo 节点：分类底色 + 白色首字符（细黑描边保证在亮色底上也清晰） */
+function glyphTile(name: string, color: string): string {
+  const ch = Array.from(name.trim())[0] ?? '?'
+  const key = `glyph|${color}|${ch}`
+  const hit = tileCache.get(key)
+  if (hit) return hit
+  const cv = document.createElement('canvas')
+  cv.width = cv.height = TILE_SIZE
+  const ctx = cv.getContext('2d')!
+  ctx.fillStyle = color
+  ctx.fillRect(0, 0, TILE_SIZE, TILE_SIZE)
+  ctx.font = `600 ${Math.round(TILE_SIZE * 0.6)}px system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif`
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.lineJoin = 'round'
+  ctx.lineWidth = TILE_SIZE * 0.07
+  ctx.strokeStyle = 'rgba(0,0,0,0.55)'
+  ctx.strokeText(ch, TILE_SIZE / 2, TILE_SIZE / 2 + TILE_SIZE * 0.02)
+  ctx.fillStyle = '#fff'
+  ctx.fillText(ch, TILE_SIZE / 2, TILE_SIZE / 2 + TILE_SIZE * 0.02)
+  const uri = cv.toDataURL('image/png')
+  tileCache.set(key, uri)
+  return uri
+}
+
+/** 有 logo 节点：分类底色打底，再把 logo 居中 cover 裁成方形 */
+function logoTile(img: HTMLImageElement, src: string, color: string): string {
+  const key = `logo|${color}|${src}`
+  const hit = tileCache.get(key)
+  if (hit) return hit
+  const cv = document.createElement('canvas')
+  cv.width = cv.height = TILE_SIZE
+  const ctx = cv.getContext('2d')!
+  ctx.fillStyle = color
+  ctx.fillRect(0, 0, TILE_SIZE, TILE_SIZE)
+  const side = Math.min(img.width, img.height) || 1
+  ctx.drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side,
+    0, 0, TILE_SIZE, TILE_SIZE)
+  const uri = cv.toDataURL('image/png')
+  tileCache.set(key, uri)
+  return uri
 }
 
 /**
@@ -214,6 +289,8 @@ interface Highlight {
 interface TipState { visible: boolean; x: number; y: number; html: string }
 
 interface MiniTransform { s: number; ox: number; oy: number }
+/** 视口框在鸟瞰图 canvas 像素坐标下的矩形，供拖拽命中检测 */
+interface MiniRect { x: number; y: number; w: number; h: number }
 
 export function TermGraphChart({ graph, theme, paletteName, layoutType, onPick }: Props) {
   const hostRef = useRef<HTMLDivElement>(null)
@@ -224,6 +301,9 @@ export function TermGraphChart({ graph, theme, paletteName, layoutType, onPick }
   const linkKeysRef = useRef<string[]>([])
   const bboxRef = useRef({ minX: 0, minY: 0, maxX: 1, maxY: 1 })
   const miniTransformRef = useRef<MiniTransform>({ s: 1, ox: 0, oy: 0 })
+  const miniRectRef = useRef<MiniRect>({ x: 0, y: 0, w: 0, h: 0 })
+  /** 拖拽状态：起始鼠标所在的图坐标 + 起始相机状态 */
+  const miniDragRef = useRef<{ startGraphX: number; startGraphY: number; startCamX: number; startCamY: number; moved: boolean } | null>(null)
   const highlightRef = useRef<Highlight>({ active: false, nodes: new Set(), edges: new Set() })
   const onPickRef = useRef(onPick)
   onPickRef.current = onPick
@@ -239,6 +319,9 @@ export function TermGraphChart({ graph, theme, paletteName, layoutType, onPick }
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
   const [elapsed, setElapsed] = useState(0)
   const startedRef = useRef(0)
+  /** 坐标缓存：布局只依赖 graph 拓扑+layoutType+尺寸，与 theme/paletteName 无关。
+   *  切主题/换配色时复用坐标，只重建渲染，不重跑力导向（否则每次切换白等一遍）。 */
+  const layoutCacheRef = useRef(new WeakMap<TermGraph, Map<string, Map<string, Position>>>())
 
   useEffect(() => {
     if (!busy) return
@@ -332,11 +415,27 @@ export function TermGraphChart({ graph, theme, paletteName, layoutType, onPick }
         ctx.fillRect(px(Number(attrs.x)) - 0.6, py(Number(attrs.y)) - 0.6, 1.4, 1.4)
       })
       const dims = r.getDimensions()
-      const tl = r.viewportToGraph({ x: 0, y: 0 })
-      const br = r.viewportToGraph({ x: dims.width, y: dims.height })
+      const c1 = r.viewportToGraph({ x: 0, y: 0 })
+      const c2 = r.viewportToGraph({ x: dims.width, y: dims.height })
+      // 图坐标 y 轴朝上（viewport 顶部对应更大的图 y），两个角的 x/y 大小关系不能假设。
+      // 必须取 min/max 得到真实视口矩形：否则 c2.y - c1.y 为负，会被 Math.max(4, …)
+      // 钳成 4px —— 蓝框就永远是一条细线，缩放时也不变。
+      const gx0 = Math.min(c1.x, c2.x), gx1 = Math.max(c1.x, c2.x)
+      const gy0 = Math.min(c1.y, c2.y), gy1 = Math.max(c1.y, c2.y)
+      const vx0 = px(gx0), vy0 = py(gy0)
+      const vx1 = vx0 + Math.max(4, (gx1 - gx0) * s)
+      const vy1 = vy0 + Math.max(4, (gy1 - gy0) * s)
+      // 视口可能比整图还大（适配视野/缩小时）：把框裁到画布内，保证边框始终可见
+      const rx = clamp(0, W, vx0), ry = clamp(0, H, vy0)
+      const rw = Math.max(4, clamp(0, W, vx1) - rx)
+      const rh = Math.max(4, clamp(0, H, vy1) - ry)
+      miniRectRef.current = { x: rx, y: ry, w: rw, h: rh }
+      // 半透明蓝色填充 + 实线边框：视野范围一眼可见，也便于抓住拖拽
+      ctx.fillStyle = 'rgba(59,130,246,0.16)'
+      ctx.fillRect(rx, ry, rw, rh)
       ctx.strokeStyle = 'rgba(59,130,246,0.95)'
-      ctx.lineWidth = 1.2
-      ctx.strokeRect(px(tl.x), py(tl.y), Math.max(2, (br.x - tl.x) * s), Math.max(2, (br.y - tl.y) * s))
+      ctx.lineWidth = 1.4
+      ctx.strokeRect(rx, ry, rw, rh)
     }
 
     const init = async () => {
@@ -349,33 +448,47 @@ export function TermGraphChart({ graph, theme, paletteName, layoutType, onPick }
         setNotice(`「${GRAPH_LAYOUT_MAP[layoutType].label}」由 G6 内部实现，当前由 Sigma 渲染，已改用「${GRAPH_LAYOUT_MAP[used].label}」排布`)
       }
 
-      let positions: Map<string, Position>
-      if (hybrid) {
-        setStageLabel(`计算布局（${linked.length} 个关联节点）`)
+      // 坐标只由「图拓扑 + 布局算法 + 画布尺寸」决定，与主题/配色无关，按此缓存。
+      // 切主题/换配色走缓存直接重建渲染，不重跑力导向。
+      const cacheKey = `${used}|${width}x${height}`
+      let byKey = layoutCacheRef.current.get(graph)
+      let positions = byKey?.get(cacheKey)
+
+      if (!positions) {
+        // 只有参与布局的节点才跑力导向与重叠松弛。孤立词交给螺旋确定性摆放——
+        // 它们间距天然均匀，拉进 relaxOverlaps 纯属 O(n×轮次) 的浪费（实测 7488 词白烧 3 秒）。
+        const layoutNodes = hybrid ? linked : graph.nodes
+        setStageLabel(hybrid
+          ? `计算布局（${linked.length} 个关联节点）`
+          : `计算布局（${graph.nodes.length} 个节点）`)
         setProgress(null)
         await nextPaint()
-        const sub = await layoutSubgraph(used, linked, graph.links, width, height)
+        let laidOut = await layoutSubgraph(used, layoutNodes, graph.links, width, height)
         if (disposed) return
-        const b = boundsOf(sub)
-        const spiral = spiralPositions(isolated, { x: b.cx, y: b.cy }, b.radius + 80)
-        positions = new Map<string, Position>([...sub, ...spiral])
-      } else {
-        setStageLabel(`计算布局（${graph.nodes.length} 个节点）`)
-        setProgress(null)
-        await nextPaint()
-        positions = await layoutSubgraph(used, graph.nodes, graph.links, width, height)
-        if (disposed) return
+        if (positionedRatio(laidOut) < 0.8) {
+          setStageLabel('计算布局（回退力导向）')
+          await nextPaint()
+          laidOut = await layoutSubgraph('force', layoutNodes, graph.links, width, height)
+          if (disposed) return
+        }
+        // 松弛/拉伸只作用于布局节点，不碰孤立词
+        normalizePositions(
+          laidOut, originalSizes, labelWidths, width, height,
+          !!GRAPH_LAYOUT_MAP[used].forceLike,
+        )
+
+        positions = laidOut
+        if (hybrid) {
+          // 螺旋中心按松弛后的关联子图定，孤立词在外圈环绕，不参与任何迭代松弛
+          const b = boundsOf(laidOut)
+          positions = new Map<string, Position>([
+            ...laidOut,
+            ...spiralPositions(isolated, { x: b.cx, y: b.cy }, b.radius + 80),
+          ])
+        }
+        if (!byKey) { byKey = new Map(); layoutCacheRef.current.set(graph, byKey) }
+        byKey.set(cacheKey, positions)
       }
-      if (positionedRatio(positions) < 0.8) {
-        setStageLabel('计算布局（回退力导向）')
-        await nextPaint()
-        positions = await layoutSubgraph('force', graph.nodes, graph.links, width, height)
-        if (disposed) return
-      }
-      normalizePositions(
-        positions, originalSizes, labelWidths, width, height,
-        !!GRAPH_LAYOUT_MAP[used].forceLike,
-      )
 
       // 树形布局在二部图上会把大量节点堆到同一处，给说明而不是静默展示重叠点
       if (GRAPH_LAYOUT_MAP[layoutType].treeOnly) {
@@ -387,7 +500,21 @@ export function TermGraphChart({ graph, theme, paletteName, layoutType, onPick }
         }
       }
 
-      // 2. 构造 graphology：业务字段挂 meta，供 tooltip / 点选读取
+      // 2. 预加载所有 logo：贴图烘焙需要真实的 HTMLImageElement 尺寸做 cover 裁剪。
+      //    按 data URI 去重（同一图标的词很多），并发加载后统一烘焙成不透明贴图。
+      setStageLabel(`加载图标（${graph.nodes.length} 个节点）`)
+      await nextPaint()
+      const iconSources = new Set<string>()
+      for (const n of graph.nodes) {
+        if (n.kind === 'term' && n.icon && !isolatedIds.has(n.id)) iconSources.add(n.icon)
+      }
+      const logoImgs = new Map<string, HTMLImageElement | null>()
+      await Promise.all([...iconSources].map(async (src) => {
+        logoImgs.set(src, await loadLogo(src))
+      }))
+      if (disposed) return
+
+      // 3. 构造 graphology：业务字段挂 meta，供 tooltip / 点选读取
       setStageLabel(`渲染图谱（${graph.nodes.length} 个节点）`)
       await nextPaint()
       const ng = new Graph()
@@ -397,15 +524,17 @@ export function TermGraphChart({ graph, theme, paletteName, layoutType, onPick }
         const p = positions.get(n.id) ?? { x: width / 2, y: height / 2 }
         const color = colors[n.category] ?? colors[0] ?? '#888'
         const isIsolated = isolatedIds.has(n.id)
-        const hasIcon = n.kind === 'term' && !!n.icon && !isIsolated
-        // Sigma 的 layerImage + objectFit:cover 直接把方形 logo 裁成圆，无需预解码
+        const logo = n.kind === 'term' && n.icon && !isIsolated ? logoImgs.get(n.icon) : null
+        // 单张不透明贴图：底色 + logo / 首字符。不再是 layerFill + layerImage 叠层
+        // （后者在 @sigma/node-image@4 下部分节点会丢纹理坐标、显示成纯色圆）。
+        const image = logo ? logoTile(logo, n.icon!, color) : glyphTile(n.name, color)
         const attrs: Record<string, unknown> = {
           x: p.x, y: p.y,
           size: n.symbolSize,
           color,
-          // 有 logo 的节点用分类色描边；无 logo 的非词条用主题主色
-          borderColor: hasIcon ? color : (n.kind === 'term' ? 'transparent' : t.main),
-          image: hasIcon ? n.icon : '',
+          // 有 logo 的节点用分类色描边；字符节点词条不描边、非词条用主题主色
+          borderColor: logo ? color : (n.kind === 'term' ? 'transparent' : t.main),
+          image,
         }
         // 孤立词不显示标签：缺省 label 而不是空串，避免生成空的 label 图元
         if (!isIsolated) attrs.label = n.name
@@ -446,13 +575,14 @@ export function TermGraphChart({ graph, theme, paletteName, layoutType, onPick }
               borderColor: { type: 'color', default: 'transparent' },
             },
             layers: [
-              layerFill(),                       // 底色：分类色
+              // 贴图已自带分类底色，单层 layerImage 即可；不要再叠 layerFill —— 
+              // @sigma/node-image@4 与 layerFill 共用属性纹理时会让部分节点丢纹理坐标。
               layerImage({
                 drawingMode: 'image',
                 padding: 0,
                 textureManagerOptions: { objectFit: 'cover' },
               }),
-              // 最上层描边：外圈分类色/主色，内层透明（否则会把图片整个盖住）
+              // 描边：外圈分类色/主色，内层透明（否则会把图片整个盖住）
               layerBorder({
                 borders: [
                   { size: 1.6, color: { attribute: 'borderColor' }, mode: 'pixels' },
@@ -554,20 +684,71 @@ export function TermGraphChart({ graph, theme, paletteName, layoutType, onPick }
     const next = clamp(0, ZOOM_STEPS.length - 1, (i < 0 ? 3 : i) + dir)
     applyZoom(ZOOM_STEPS[next])
   }
-  const panMinimap = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  /** 鸟瞰图 canvas 像素坐标 → 图坐标 */
+  const miniToGraph = (mx: number, my: number) => {
+    const { s, ox, oy } = miniTransformRef.current
+    const b = bboxRef.current
+    return { x: b.minX + (mx - ox) / s, y: b.minY + (my - oy) / s }
+  }
+  /** 事件 → 鸟瞰图 canvas 像素坐标 */
+  const miniEventPos = (e: React.PointerEvent<HTMLCanvasElement> | React.MouseEvent<HTMLCanvasElement>) => {
+    const cv = miniRef.current!
+    const rect = cv.getBoundingClientRect()
+    return {
+      x: (e.clientX - rect.left) * (cv.width / rect.width),
+      y: (e.clientY - rect.top) * (cv.height / rect.height),
+    }
+  }
+  /** 把某个图坐标点作为视野中心（Sigma 的 camera.x/y 即视口中心的 framed 图坐标） */
+  const centerOnGraphPoint = (gx: number, gy: number, duration = 180) => {
+    const r = rendererRef.current
+    if (!r) return
+    const vp = r.graphToViewport({ x: gx, y: gy })
+    const dims = r.getDimensions()
+    void r.getCamera().animate({ x: vp.x / dims.width, y: vp.y / dims.height }, { duration })
+  }
+
+  const onMiniPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const r = rendererRef.current
     const cv = miniRef.current
     if (!r || !cv) return
-    const rect = cv.getBoundingClientRect()
-    const mx = (e.clientX - rect.left) * (cv.width / rect.width)
-    const my = (e.clientY - rect.top) * (cv.height / rect.height)
-    const { s, ox, oy } = miniTransformRef.current
-    const b = bboxRef.current
-    const gx = b.minX + (mx - ox) / s
-    const gy = b.minY + (my - oy) / s
-    const vp = r.graphToViewport({ x: gx, y: gy })
+    e.currentTarget.setPointerCapture(e.pointerId)
+    const { x: mx, y: my } = miniEventPos(e)
+    const gp = miniToGraph(mx, my)
+    const cam = r.getCamera().getState()
+    miniDragRef.current = {
+      startGraphX: gp.x, startGraphY: gp.y,
+      startCamX: cam.x, startCamY: cam.y,
+      moved: false,
+    }
+    // 点在视口框外：先把视野中心跳到该点，拖拽就从这里继续
+    const box = miniRectRef.current
+    const inBox = mx >= box.x && mx <= box.x + box.w && my >= box.y && my <= box.y + box.h
+    if (!inBox) centerOnGraphPoint(gp.x, gp.y, 120)
+  }
+
+  const onMiniPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const drag = miniDragRef.current
+    const r = rendererRef.current
+    if (!drag || !r) return
+    const { x: mx, y: my } = miniEventPos(e)
+    const gp = miniToGraph(mx, my)
+    // 图坐标位移 → camera 位移：camera.x/y 每 +1 对应整张图的 framed 宽度/高度，
+    // 而一次「把鼠标指向的图点移到中心」的位移量，正好等于 (当前指向点 - 起始指向点) 对应的视口比例。
+    // 用 graphToViewport 把两个图点转成视口坐标再归一，和点击定位用同一套数学，保证连续。
+    const startVp = r.graphToViewport({ x: drag.startGraphX, y: drag.startGraphY })
+    const curVp = r.graphToViewport({ x: gp.x, y: gp.y })
     const dims = r.getDimensions()
-    void r.getCamera().animate({ x: vp.x / dims.width, y: vp.y / dims.height }, { duration: 200 })
+    r.getCamera().setState({
+      x: drag.startCamX + (curVp.x - startVp.x) / dims.width,
+      y: drag.startCamY + (curVp.y - startVp.y) / dims.height,
+    })
+    drag.moved = true
+  }
+
+  const onMiniPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId)
+    miniDragRef.current = null
   }
 
   return (
@@ -610,9 +791,12 @@ export function TermGraphChart({ graph, theme, paletteName, layoutType, onPick }
           ref={miniRef}
           width={180}
           height={120}
-          onClick={panMinimap}
-          className="block cursor-crosshair"
-          title="鸟瞰图：点击定位视野"
+          onPointerDown={onMiniPointerDown}
+          onPointerMove={onMiniPointerMove}
+          onPointerUp={onMiniPointerUp}
+          onPointerCancel={onMiniPointerUp}
+          className="block cursor-move touch-none"
+          title="鸟瞰图：拖动蓝框平移视野，点击空白处快速定位"
         />
       </div>
 

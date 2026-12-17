@@ -18,6 +18,7 @@ import * as github from './github'
 import * as s3 from './s3'
 import type { AppAnalysis, AppAnalyzePayload, AskPayload, ConversationConfig, DocumentInfo, InstalledApp, IpcResult, KnowledgeBase, ModelConfig, S3Config, S3ObjectInfo, TermCategory, TermDictionary, TermEntry, TermImportResult, TermScanResult } from '../shared/types'
 import { parseGithubMetas } from '../shared/types'
+import { fetchModelList } from './llm'
 
 function ok<T>(data: T): IpcResult<T> {
   return { ok: true, data }
@@ -152,6 +153,14 @@ export function registerIpc(): void {
     try {
       db.setActiveModel(id)
       return ok(true)
+    } catch (error) {
+      return fail(error)
+    }
+  })
+  /** 从 OpenAI 兼容服务的 /models 拉取可用模型 id，不落库，仅用于配置界面选择 */
+  ipcMain.handle('models:fetchModels', async (_e, payload: { baseUrl: string; apiKey: string }) => {
+    try {
+      return ok(await fetchModelList(payload))
     } catch (error) {
       return fail(error)
     }
