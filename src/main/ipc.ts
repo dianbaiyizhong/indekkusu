@@ -19,6 +19,7 @@ import * as s3 from './s3'
 import type { AppAnalysis, AppAnalyzePayload, AskPayload, ConversationConfig, DocumentInfo, InstalledApp, IpcResult, KnowledgeBase, ModelConfig, S3Config, S3ObjectInfo, TermCategory, TermDictionary, TermEntry, TermImportResult, TermScanResult } from '../shared/types'
 import { parseGithubMetas } from '../shared/types'
 import { fetchModelList } from './llm'
+import { ATTACHMENT_FILTERS, MAX_ATTACHMENTS, prepareAttachments } from './attachments'
 
 function ok<T>(data: T): IpcResult<T> {
   return { ok: true, data }
@@ -304,6 +305,32 @@ export function registerIpc(): void {
       })
       if (result.canceled || result.filePaths.length === 0) return ok('')
       return ok(result.filePaths[0])
+    } catch (error) {
+      return fail(error)
+    }
+  })
+
+  /* ------------------------------ 对话附件 ------------------------------ */
+  /** 弹出系统对话框选择要作为附件上传的文件（可多选），只返回路径 */
+  ipcMain.handle('attachments:pick', async () => {
+    try {
+      const result = await dialog.showOpenDialog({
+        title: `选择附件（最多 ${MAX_ATTACHMENTS} 个）`,
+        properties: ['openFile', 'multiSelections'],
+        filters: ATTACHMENT_FILTERS,
+      })
+      if (result.canceled || result.filePaths.length === 0) return ok<string[]>([])
+      return ok(result.filePaths)
+    } catch (error) {
+      return fail(error)
+    }
+  })
+
+  /** 把选中的本地文件解析成 ChatAttachment（图片 data URL / 文档文本），单文件失败不影响其它 */
+  ipcMain.handle('attachments:prepare', async (_e, filePaths: string[]) => {
+    try {
+      if (!Array.isArray(filePaths)) return fail(new Error('附件路径参数无效'))
+      return ok(await prepareAttachments(filePaths))
     } catch (error) {
       return fail(error)
     }
@@ -929,15 +956,18 @@ export function registerIpc(): void {
   })
 
   ipcMain.handle('chat:ask', async (event, payload: AskPayload) => {
-    const { conversationId, question, modelId, kbIds, workDir, skillIds } = payload
+    const { conversationId, question, modelId, kbIds, workDir, skillIds, attachments } = payload
     try {
       // 1) 会话级配置落库（切换会话后可还原选择器状态）
       db.updateConversationConfig(conversationId, { modelId, kbIds, workDir, skillIds: skillIds ?? [] })
 
       // 2) 先落库用户问题；首条消息同时更新会话标题
       const isFirst = db.listMessages(conversationId).length === 0
-      db.addMessage(conversationId, 'user', question, [])
-      if (isFirst) db.renameConversation(conversationId, question.slice(0, 24))
+      db.addMessage(conversationId, 'user', question, [], [], attachments ?? [])
+      if (isFirst) {
+        const title = question.slice(0, 24) || (attachments?.find((a) => !a.error)?.name ?? '附件对话').slice(0, 24)
+        db.renameConversation(conversationId, title)
+      }
 
       // 3) 编排：多知识库检索 → 流式生成 → （工作模式）多轮工具调用
       const outcome = await runAgent(payload, {

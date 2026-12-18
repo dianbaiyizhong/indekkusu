@@ -8,7 +8,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Loader2 } from 'lucide-react'
 import Graph from 'graphology'
-import Sigma from 'sigma'
+import Sigma, { DEFAULT_STYLES } from 'sigma'
 import type { NodeDisplayData, EdgeDisplayData } from 'sigma/types'
 import { pathLine } from 'sigma/rendering'
 import { layerImage } from '@sigma/node-image'
@@ -61,6 +61,54 @@ const TILE_SIZE = 128
 const tileCache = new Map<string, string>()
 /** 已解码的 logo data URI → HTMLImageElement（异步预加载，避免烘焙时重复解码） */
 const logoCache = new Map<string, Promise<HTMLImageElement | null>>()
+/**
+ * 内容在「几何居中绘制」下的 alpha 质心相对贴图中心的偏移 [dx, dy]，按源缓存。
+ * 大量图标自带不对称透明留白（实测 435 个里 74% 质心偏移 > 8px，最大 40+px），
+ * 按几何中心摆放会让视觉重心明显偏离节点圆心。把内容平移 -[dx,dy] 后
+ * 质心正好落在贴图中心 = 圆心，即 @sigma/node-image 官方
+ * PictogramCenteringCorrector 的质心校正思路（其 correctCentering 默认关闭，
+ * 且对自带底色的不透明贴图无效，所以在烘焙阶段自己实现）。
+ */
+const logoCentroidCache = new Map<string, [number, number]>()
+
+/** 在透明底上测「按 cover 几何居中绘制」后内容的 alpha 质心偏移 */
+function measureCentroid(draw: (ctx: CanvasRenderingContext2D) => void): [number, number] {
+  const probe = document.createElement('canvas')
+  probe.width = probe.height = TILE_SIZE
+  const ctx = probe.getContext('2d', { willReadFrequently: true })!
+  draw(ctx)
+  try {
+    const { data } = ctx.getImageData(0, 0, TILE_SIZE, TILE_SIZE)
+    let sumX = 0, sumY = 0, total = 0
+    for (let i = 0; i < data.length; i += 4) {
+      const a = data[i + 3]
+      if (a > 0) {
+        total += a
+        sumX += a * ((i / 4) % TILE_SIZE)
+        sumY += a * Math.floor(i / 4 / TILE_SIZE)
+      }
+    }
+    if (total > 0) return [sumX / total - TILE_SIZE / 2, sumY / total - TILE_SIZE / 2]
+  } catch {
+    // getImageData 不可用时退化为不做校正
+  }
+  return [0, 0]
+}
+
+function logoCentroid(img: HTMLImageElement, src: string): [number, number] {
+  const hit = logoCentroidCache.get(src)
+  if (hit) return hit
+  const c = measureCentroid((ctx) => {
+    const side = Math.min(img.width, img.height) || 1
+    ctx.drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side,
+      0, 0, TILE_SIZE, TILE_SIZE)
+  })
+  logoCentroidCache.set(src, c)
+  return c
+}
+
+/** 首字符 → alpha 质心偏移（质心只依赖字符与字体，与底色无关），按字符缓存 */
+const glyphTileCentroids = new Map<string, [number, number]>()
 
 function loadLogo(src: string): Promise<HTMLImageElement | null> {
   let p = logoCache.get(src)
@@ -82,26 +130,37 @@ function glyphTile(name: string, color: string): string {
   const key = `glyph|${color}|${ch}`
   const hit = tileCache.get(key)
   if (hit) return hit
+  const font = `600 ${Math.round(TILE_SIZE * 0.6)}px system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif`
+  const paint = (ctx: CanvasRenderingContext2D) => {
+    ctx.font = font
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.lineJoin = 'round'
+    ctx.lineWidth = TILE_SIZE * 0.07
+    ctx.strokeStyle = 'rgba(0,0,0,0.55)'
+    ctx.strokeText(ch, TILE_SIZE / 2, TILE_SIZE / 2 + TILE_SIZE * 0.02)
+    ctx.fillStyle = '#fff'
+    ctx.fillText(ch, TILE_SIZE / 2, TILE_SIZE / 2 + TILE_SIZE * 0.02)
+  }
+  // 字符的字面在 em box 里通常不对称（视觉重心常偏上），同样做质心校正
+  let [dx, dy] = glyphTileCentroids.get(ch) ?? [0, 0]
+  if (!glyphTileCentroids.has(ch)) {
+    ;[dx, dy] = measureCentroid(paint)
+    glyphTileCentroids.set(ch, [dx, dy])
+  }
   const cv = document.createElement('canvas')
   cv.width = cv.height = TILE_SIZE
   const ctx = cv.getContext('2d')!
   ctx.fillStyle = color
   ctx.fillRect(0, 0, TILE_SIZE, TILE_SIZE)
-  ctx.font = `600 ${Math.round(TILE_SIZE * 0.6)}px system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif`
-  ctx.textAlign = 'center'
-  ctx.textBaseline = 'middle'
-  ctx.lineJoin = 'round'
-  ctx.lineWidth = TILE_SIZE * 0.07
-  ctx.strokeStyle = 'rgba(0,0,0,0.55)'
-  ctx.strokeText(ch, TILE_SIZE / 2, TILE_SIZE / 2 + TILE_SIZE * 0.02)
-  ctx.fillStyle = '#fff'
-  ctx.fillText(ch, TILE_SIZE / 2, TILE_SIZE / 2 + TILE_SIZE * 0.02)
+  ctx.translate(-dx, -dy)
+  paint(ctx)
   const uri = cv.toDataURL('image/png')
   tileCache.set(key, uri)
   return uri
 }
 
-/** 有 logo 节点：分类底色打底，再把 logo 居中 cover 裁成方形 */
+/** 有 logo 节点：分类底色打底，logo cover 裁成方形后按 alpha 质心校正，使视觉重心落在圆心 */
 function logoTile(img: HTMLImageElement, src: string, color: string): string {
   const key = `logo|${color}|${src}`
   const hit = tileCache.get(key)
@@ -112,8 +171,9 @@ function logoTile(img: HTMLImageElement, src: string, color: string): string {
   ctx.fillStyle = color
   ctx.fillRect(0, 0, TILE_SIZE, TILE_SIZE)
   const side = Math.min(img.width, img.height) || 1
+  const [dx, dy] = logoCentroid(img, src)
   ctx.drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side,
-    0, 0, TILE_SIZE, TILE_SIZE)
+    -dx, -dy, TILE_SIZE, TILE_SIZE)
   const uri = cv.toDataURL('image/png')
   tileCache.set(key, uri)
   return uri
@@ -591,6 +651,21 @@ export function TermGraphChart({ graph, theme, paletteName, layoutType, onPick }
               }),
             ],
           },
+        },
+        // Sigma 4 的样式系统默认不绑定 labelColor，display data 里恒为 #000（纯黑）。
+        // 必须在 styles 里显式绑定主题文字色——这样 hover/高亮等状态变化时，
+        // 即便走样式系统的 lean 刷新路径（不经过 nodeReducer）也能重算出浅色标签。
+        // 基于 DEFAULT_STYLES 展开以保留 x/y/size/color/label 等默认绑定。
+        styles: {
+          nodes: {
+            ...DEFAULT_STYLES.nodes,
+            labelColor: t.main,
+            // Sigma 默认在 hover/选中节点时给标签加一块纯白背板(#ffffff)，
+            // 深色模式下浅色字压白底对比度极差。按主题覆盖背板色，让标签始终与画布背景一致。
+            backdropColor: t.bg,
+            backdropShadowColor: theme === 'dark' ? 'rgba(0,0,0,.55)' : 'rgba(0,0,0,.45)',
+          },
+          edges: DEFAULT_STYLES.edges,
         },
         settings: {
           hideEdgesOnMove: true,

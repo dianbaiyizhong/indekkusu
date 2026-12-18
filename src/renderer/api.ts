@@ -6,6 +6,7 @@ import type {
   AppAnalyzeProgress,
   AskPayload,
   InstalledApp,
+  ChatAttachment,
   ChatMessage,
   Conversation,
   ConversationConfig,
@@ -127,6 +128,10 @@ interface ElectronApi {
   }
   dialog: {
     pickDirectory: (title?: string) => Promise<IpcResult<string>>
+  }
+  attachments: {
+    pick: () => Promise<IpcResult<string[]>>
+    prepare: (filePaths: string[]) => Promise<IpcResult<ChatAttachment[]>>
   }
   documents: {
     pick: (kbId: string) => Promise<IpcResult<DocumentInfo[]>>

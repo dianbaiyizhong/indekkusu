@@ -164,6 +164,28 @@ export interface AgentRetrievalEvent {
 }
 export type AgentEvent = AgentStatusEvent | AgentToolEvent | AgentRetrievalEvent
 
+/** 对话附件：图片走 data URL（多模态），文档走提取后的纯文本 */
+export type AttachmentKind = 'image' | 'document'
+
+export interface ChatAttachment {
+  id: string
+  /** 原始文件名 */
+  name: string
+  kind: AttachmentKind
+  /** MIME 类型（如 image/png、text/plain） */
+  mime: string
+  /** 原始字节数 */
+  size: number
+  /** 图片：base64 data URL（含前缀），非图片为空 */
+  dataUrl?: string
+  /** 文档：提取出的纯文本，非文档为空 */
+  text?: string
+  /** 是否因体积/长度上限被截断 */
+  truncated?: boolean
+  /** 解析失败说明（仍随消息展示，但不注入模型） */
+  error?: string
+}
+
 export interface ChatMessage {
   id: string
   conversationId: string
@@ -172,6 +194,8 @@ export interface ChatMessage {
   refs: Citation[]
   /** 工作模式下该条回答产生的工具调用 / 阶段事件（可折叠展示） */
   events?: AgentEvent[]
+  /** 用户消息附带的附件（落库时图片 dataUrl 会被剥离，仅留元信息） */
+  attachments?: ChatAttachment[]
   createdAt: string
 }
 
@@ -224,6 +248,8 @@ export interface AskPayload {
   workDir: string
   /** 本次手动启用的技能 id；未勾选的启用技能仍可由模型按需调用 */
   skillIds?: string[]
+  /** 本次随问题一起发送的附件（文档文本 / 图片 data URL） */
+  attachments?: ChatAttachment[]
 }
 
 export interface SearchHit {

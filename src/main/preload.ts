@@ -45,6 +45,10 @@ const api = {
   dialog: {
     pickDirectory: (title?: string) => invoke('dialog:pickDirectory', title),
   },
+  attachments: {
+    pick: () => invoke('attachments:pick'),
+    prepare: (filePaths: string[]) => invoke('attachments:prepare', filePaths),
+  },
   documents: {
     pick: (kbId: string) => invoke('documents:pick', kbId),
     importPaths: (kbId: string, filePaths: string[]) => invoke('documents:importPaths', kbId, filePaths),

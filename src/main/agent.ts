@@ -9,7 +9,9 @@ import fs from 'node:fs'
 import path from 'node:path'
 import * as db from './db'
 import { search, hasIndex, getBuildState, isAnyIndexLoading, waitForIndexLoading, type IndexBuildState } from './search'
-import { buildRagPrompt, streamChatEvents, type OpenAiMessage, type RagHit, type ToolCall } from './llm'
+import { buildRagPrompt, streamChatEvents, type OpenAIContentPart, type OpenAiMessage, type RagHit, type ToolCall } from './llm'
+import { buildAttachmentsText } from './attachments'
+import type { ChatAttachment } from '../shared/types'
 import { runWorkspaceTool, WORKSPACE_TOOLS, type ToolSpec } from './workspace'
 import type { AgentEvent, AskPayload, Citation, Skill } from '../shared/types'
 
@@ -32,7 +34,12 @@ interface ScoredHit extends RagHit {
   kbName: string
 }
 
-const MAX_ROUNDS = 8
+// 单次任务允许的最大工具调用轮数。生成完整代码工程需要较多轮，调大；每轮都是一次模型请求，注意 token/积分消耗。
+const MAX_ROUNDS = 50
+
+// 是否向工作模式下的模型开放「执行命令」工具（run_command）。执行命令属高危能力，
+// 如需收回可改为 false（或改成读取 db.getSetting('agent_allow_command')==='1' 由设置页控制）。
+const ENABLE_COMMAND_TOOL = true
 
 /* ------------------------------- 技能 ------------------------------- */
 
@@ -179,18 +186,48 @@ function collectHits(question: string, kbIds: string[]): { hits: ScoredHit[]; pe
 
 function systemPrompt(workDir: string, hasKnowledge: boolean): string {
   if (workDir) {
+    const tools = ENABLE_COMMAND_TOOL
+      ? 'list_files（浏览目录）、read_file（读取文件）、write_file（创建/修改文件）、search_files（搜索内容）、run_command（执行命令）'
+      : 'list_files（浏览目录）、read_file（读取文件）、write_file（创建/修改文件）、search_files（搜索内容）'
+    const buildRule = ENABLE_COMMAND_TOOL
+      ? `5. 涉及构建/测试/运行代码时，必须用 run_command 真正执行验证（如 mvn compile、mvn test、npm run build、python script.py），并根据命令输出修正错误，不要只凭猜测声称完成。
+6. run_command 会在当前工作目录下执行；命令失败时阅读 stdout/stderr 自行排查重试；耗时命令可加大 timeout。`
+      : ''
     return `你是在用户本机工作的 AI 智能体。
 当前工作目录：${workDir}
-你可以调用工具：list_files（浏览目录）、read_file（读取文件）、write_file（创建/修改文件）、search_files（搜索内容）。
+你可以调用工具：${tools}。
 要求：
 1. 真正动手完成用户的需求，优先调用工具查看现状再修改或生成文件，不要只给建议。
 2. 修改已有文件前必须先 read_file；工具中的 path 一律使用「相对工作目录」的路径。
 3. 每次写文件都要写入完整内容，不要写占位符或省略号。
-4. 完成后用简洁的 Markdown 说明做了什么、涉及哪些文件。`
+4. 完成后用简洁的 Markdown 说明做了什么、涉及哪些文件。
+${buildRule}`
   }
   return hasKnowledge
     ? '你是严谨的知识库问答助手。回答简洁、准确，用 Markdown 组织内容，并按要求标注引用编号。'
     : '你是 Index，一个通用 AI 助手。回答简洁、准确、有条理，使用 Markdown 组织内容。'
+}
+
+/** 当前轮用户消息：有可用图片时组装为多模态 part（文本 + 图片），否则保持纯文本 */
+function buildUserContent(prompt: string, attachments: ChatAttachment[]): string | OpenAIContentPart[] {
+  const images = attachments.filter((a) => a.kind === 'image' && a.dataUrl && !a.error)
+  if (images.length === 0) return prompt
+  const parts: OpenAIContentPart[] = [{ type: 'text', text: prompt }]
+  for (const img of images) {
+    parts.push({ type: 'image_url', image_url: { url: img.dataUrl!, detail: 'auto' } })
+  }
+  return parts
+}
+
+/** 历史用户消息的附件还原：图片 dataUrl 已剥离，只保留文件名占位；文档文本原样附上 */
+function historyAttachmentsText(attachments: ChatAttachment[] | undefined): string {
+  if (!attachments?.length) return ''
+  const docs = attachments.filter((a) => a.kind === 'document' && a.text && !a.error).map((a) => a.text!)
+  const images = attachments.filter((a) => a.kind === 'image' && !a.error).map((a) => a.name)
+  const parts: string[] = []
+  if (docs.length) parts.push(`\n\n（本轮此前上传的文档附件：\n${docs.join('\n\n')}）`)
+  if (images.length) parts.push(`\n\n（本轮此前上传的图片附件：${images.join('、')}；图片内容未随历史保留）`)
+  return parts.join('')
 }
 
 function parseArgs(raw: string): Record<string, unknown> {
@@ -204,6 +241,8 @@ function parseArgs(raw: string): Record<string, unknown> {
 
 export async function runAgent(payload: AskPayload, hooks: AgentHooks): Promise<AgentOutcome> {
   const { question, workDir } = payload
+  // 有可用附件（文档文本或图片）时，即使所选知识库无索引也应继续让模型读附件
+  const hasUsableAttachment = (payload.attachments ?? []).some((a) => !a.error && (a.kind === 'image' ? !!a.dataUrl : !!a.text))
   const model = db.getModel(payload.modelId) ?? db.getActiveModel()
   if (!model) throw new Error('请先在「模型配置」页面添加并启用一个模型')
 
@@ -230,7 +269,7 @@ export async function runAgent(payload: AskPayload, hooks: AgentHooks): Promise<
 
   // 所选知识库全部没构建索引：不调模型，直接提示去知识库页面构建
   const notIndexed = perKb.filter((p) => !p.indexed)
-  if (perKb.length > 0 && notIndexed.length === perKb.length) {
+  if (perKb.length > 0 && notIndexed.length === perKb.length && !hasUsableAttachment) {
     const names = notIndexed.map((p) => `「${p.name}」`).join('、')
     const msg =
       `所选知识库 ${names} 的检索索引还没构建，无法从知识库检索。\n\n` +
@@ -260,7 +299,11 @@ export async function runAgent(payload: AskPayload, hooks: AgentHooks): Promise<
   const history = db.listMessages(payload.conversationId)
     .slice(-11, -1)
     .filter((m) => m.content && (m.role === 'user' || m.role === 'assistant'))
-    .map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }))
+    .map((m) => {
+      // 历史用户消息的文档附件文本一并还原，保持多轮上下文一致；图片 dataUrl 落库时已剥离，用占位说明
+      const extra = m.role === 'user' ? historyAttachmentsText(m.attachments) : ''
+      return { role: m.role as 'user' | 'assistant', content: extra ? `${m.content}${extra}` : m.content }
+    })
 
   /* 技能：手动勾选的直接注入系统提示，其余作为工具供模型按需调用 */
   const enabledSkills = db.listSkills().filter((s) => s.enabled)
@@ -268,19 +311,27 @@ export async function runAgent(payload: AskPayload, hooks: AgentHooks): Promise<
   const manualSkills = enabledSkills.filter((s) => manualIds.has(s.id))
   const autoSkills = enabledSkills.filter((s) => !manualIds.has(s.id))
 
-  const prompt = buildRagPrompt(question, hits, !workDir)
+  // 只有附件、没有文字时，给模型一个明确的占位问题，避免生成空泛的"用户问题："提示
+  const effectiveQuestion = question.trim() || '（用户本次只上传了附件，请阅读附件内容并给出简要总结，或询问用户希望如何处理）'
+  // 纯附件提问且知识库无命中时放宽 strict，避免"知识库暂无信息"的措辞干扰模型读附件
+  const strict = !workDir && !(hasUsableAttachment && hits.length === 0)
+  const prompt = buildRagPrompt(effectiveQuestion, hits, strict) + buildAttachmentsText(payload.attachments ?? [])
+  const userContent = buildUserContent(prompt, payload.attachments ?? [])
   const messages: OpenAiMessage[] = [
     { role: 'system', content: systemPrompt(workDir, hits.length > 0) + skillsPrompt(manualSkills, autoSkills) },
     ...history,
-    { role: 'user', content: prompt },
+    { role: 'user', content: userContent },
   ]
 
   /* 3) 生成 + 工具调用循环 */
   let answer = ''
   // 带文件包的技能（手动或自动）都允许模型读取包内文件
   const packageSkills = enabledSkills.filter((s) => s.source === 'package' && s.packagePath)
+  const workspaceTools = workDir
+    ? (ENABLE_COMMAND_TOOL ? WORKSPACE_TOOLS : WORKSPACE_TOOLS.filter((t) => t.function.name !== 'run_command'))
+    : []
   const toolList: ToolSpec[] = [
-    ...(workDir ? WORKSPACE_TOOLS : []),
+    ...workspaceTools,
     ...(autoSkills.length > 0 ? [skillTool(autoSkills)] : []),
     ...(packageSkills.length > 0 ? [skillFileTool(packageSkills)] : []),
   ]
@@ -327,7 +378,7 @@ export async function runAgent(payload: AskPayload, hooks: AgentHooks): Promise<
         : call.name === SKILL_FILE_TOOL_NAME
           ? runSkillFileTool(packageSkills, args)
           : workDir
-            ? runWorkspaceTool(workDir, call.name, args)
+            ? await runWorkspaceTool(workDir, call.name, args)
             : `错误：当前未选择工作目录，不能调用工具 ${call.name}`
       const isError = result.startsWith('错误：')
       emit({
@@ -344,7 +395,7 @@ export async function runAgent(payload: AskPayload, hooks: AgentHooks): Promise<
   }
 
   if (!finished) {
-    answer = '已达到最大工具调用轮数（8 轮），任务可能尚未全部完成。可以追加一句「继续」让我接着做。'
+    answer = `已达到最大工具调用轮数（${MAX_ROUNDS} 轮），任务可能尚未全部完成。可以追加一句「继续」让我接着做。`
     hooks.onDelta(answer)
   }
 

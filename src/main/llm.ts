@@ -12,9 +12,15 @@ export interface ToolCallMessage {
   function: { name: string; arguments: string }
 }
 
+/** OpenAI 多模态 content part：文本 + 图片（视觉模型走 image_url） */
+export type OpenAIContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string; detail?: 'low' | 'high' | 'auto' } }
+
 export interface OpenAiMessage {
   role: 'system' | 'user' | 'assistant' | 'tool'
-  content: string | null
+  /** 纯文本，或多模态 part 数组（图片附件时用） */
+  content: string | OpenAIContentPart[] | null
   tool_calls?: ToolCallMessage[]
   tool_call_id?: string
 }

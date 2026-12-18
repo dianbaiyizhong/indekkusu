@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from 'react'
 import {
   Plus, Trash2, Sparkles, MessageSquareText, FolderOpen, LibraryBig, Cpu, X,
   Check, Layers, BookOpen, ArrowUpRight, Wrench, ScanSearch, Loader2, CircleAlert, Wand2, Package,
+  Paperclip, FileText, Image as ImageIcon,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useImeGuard } from '@/lib/ime'
@@ -25,7 +26,7 @@ import { Tool } from '@/renderer/components/ai-elements/tool'
 import { Sources } from '@/renderer/components/ai-elements/sources'
 import { Loader } from '@/renderer/components/ai-elements/loader'
 import { SearchHitList } from '@/renderer/components/search/SearchLab'
-import type { AgentEvent, ChatMessage, Conversation as ConversationInfo, KnowledgeBase, ModelConfig, SearchHit, Skill } from '@/shared/types'
+import type { AgentEvent, ChatAttachment, ChatMessage, Conversation as ConversationInfo, KnowledgeBase, ModelConfig, SearchHit, Skill } from '@/shared/types'
 
 interface Props {
   kbId: string | null
@@ -42,6 +43,61 @@ function upsertEvent(list: AgentEvent[], event: AgentEvent): AgentEvent[] {
   const next = [...list]
   next[idx] = event
   return next
+}
+
+/**
+ * 消息附件缩略展示（用户气泡内 / 输入框内共用）。
+ * variant='bubble' 用浅色描边适配 primary 气泡；variant='editor' 用常规边框。
+ * 图片带 data URL 时显示缩略图，历史消息里图片 data URL 已被剥离则显示图标。
+ */
+function AttachmentChips({ attachments, onRemove, variant = 'editor' }: {
+  attachments: ChatAttachment[]
+  onRemove?: (id: string) => void
+  variant?: 'bubble' | 'editor'
+}) {
+  if (!attachments.length) return null
+  const bubble = variant === 'bubble'
+  return (
+    <div className={cn('mt-1.5 flex flex-wrap gap-1.5', bubble && '[&_button]:text-primary-foreground')}>
+      {attachments.map((a) => {
+        const thumb = a.kind === 'image' && a.dataUrl
+        return (
+          <span
+            key={a.id}
+            title={a.error ?? `${a.name} · ${a.kind === 'image' ? '图片' : '文档'} · ${(a.size / 1024).toFixed(0)} KB`}
+            className={cn(
+              'inline-flex max-w-[220px] items-center gap-1.5 rounded-md border px-1.5 py-1 text-[10px]',
+              a.error
+                ? 'border-destructive/40 bg-destructive/10 text-destructive'
+                : bubble
+                  ? 'border-primary-foreground/30 bg-primary-foreground/10 text-primary-foreground'
+                  : 'border-border/60 bg-background/50 text-foreground',
+            )}
+          >
+            {thumb ? (
+              <img src={a.dataUrl} alt={a.name} className="size-4 shrink-0 rounded object-cover" />
+            ) : a.kind === 'image' ? (
+              <ImageIcon className="size-3.5 shrink-0" />
+            ) : (
+              <FileText className="size-3.5 shrink-0" />
+            )}
+            <span className="max-w-[150px] truncate">{a.name}</span>
+            {a.error && <span className="shrink-0 opacity-70">· 未解析</span>}
+            {onRemove && (
+              <button
+                type="button"
+                onClick={(e) => { e.stopPropagation(); onRemove(a.id) }}
+                className="ml-0.5 shrink-0 opacity-70 hover:opacity-100"
+                aria-label={`移除 ${a.name}`}
+              >
+                <X className="size-3" />
+              </button>
+            )}
+          </span>
+        )
+      })}
+    </div>
+  )
 }
 
 /** 运行事件时间线：阶段状态 + 检索统计 + 可折叠工具卡片 */
@@ -80,6 +136,9 @@ export default function ChatPage({ kbId, notify, pendingQuestion, onConsumePendi
   const [activeId, setActiveId] = useState<string | null>(null)
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [input, setInput] = useState('')
+  const [attachments, setAttachments] = useState<ChatAttachment[]>([])
+  const [preparing, setPreparing] = useState(false)
+  const [dragOver, setDragOver] = useState(false)
   const [loading, setLoading] = useState(false)
   const [liveEvents, setLiveEvents] = useState<AgentEvent[]>([])
   const [models, setModels] = useState<ModelConfig[]>([])
@@ -173,6 +232,47 @@ export default function ChatPage({ kbId, notify, pendingQuestion, onConsumePendi
     onConsumePending?.()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingQuestion])
+
+  /** 把本地路径交给主进程解析为附件（图片 data URL / 文档文本），合并进当前列表 */
+  async function addFilePaths(filePaths: string[]) {
+    const room = 9 - attachments.length
+    if (room <= 0) { notify('单次最多 9 个附件，请先移除部分附件', 'err'); return }
+    const paths = filePaths.slice(0, room)
+    if (filePaths.length > room) notify(`单次最多 9 个附件，已忽略多余文件`, 'err')
+    setPreparing(true)
+    try {
+      const prepared = unwrap(await api.attachments.prepare(paths))
+      setAttachments((prev) => [...prev, ...prepared].slice(0, 9))
+      const failed = prepared.filter((a) => a.error).length
+      if (failed > 0) notify(`${failed} 个附件无法解析，已标注在附件栏`, 'err')
+    } catch (error) {
+      notify(errorMessage(error), 'err')
+    } finally {
+      setPreparing(false)
+    }
+  }
+
+  /** 点击「附加文件」按钮：弹系统对话框选文件 */
+  async function pickAttachments() {
+    try {
+      const paths = unwrap(await api.attachments.pick())
+      if (paths.length) await addFilePaths(paths)
+    } catch (error) { notify(errorMessage(error), 'err') }
+  }
+
+  /** 拖拽文件到对话区：取本地绝对路径后走同一套解析 */
+  async function onDropFiles(e: React.DragEvent) {
+    e.preventDefault()
+    setDragOver(false)
+    const files = Array.from(e.dataTransfer?.files ?? [])
+    if (!files.length) return
+    const paths = files.map((f) => api.getPathForFile(f)).filter(Boolean) as string[]
+    if (paths.length) await addFilePaths(paths)
+  }
+
+  function removeAttachment(id: string) {
+    setAttachments((prev) => prev.filter((a) => a.id !== id))
+  }
 
   /** 发送前预览：调用的正是问答时同一套 MiniSearch 检索接口 */
   async function runPreview() {
@@ -329,15 +429,18 @@ export default function ChatPage({ kbId, notify, pendingQuestion, onConsumePendi
   async function send() {
     if (ime.isComposingNow() || loadingRef.current) return
     const question = input.trim()
-    if (!question || loading) return
+    // 允许「只有附件、无文字」的提问；至少要有问题文本或有效附件之一
+    const validAttachments = attachments.filter((a) => !a.error)
+    if ((!question && validAttachments.length === 0) || loading) return
     if (!modelId) { notify('请先在「模型配置」页面添加一个模型', 'err'); return }
     // 同步锁：覆盖 await create 期间，避免双击 / 双入口发出两次 chat:ask
     loadingRef.current = true
 
+    const title = question.slice(0, 24) || (validAttachments[0]?.name ?? '附件对话').slice(0, 24)
     let convId = activeRef.current
     if (!convId) {
       try {
-        const conv = unwrap(await api.conversations.create('', question.slice(0, 24), {
+        const conv = unwrap(await api.conversations.create('', title, {
           modelId, kbIds: selectedKbs, workDir, skillIds: selectedSkills,
         }))
         activeRef.current = conv.id
@@ -353,18 +456,22 @@ export default function ChatPage({ kbId, notify, pendingQuestion, onConsumePendi
     errorHandledRef.current = false
     streamIdRef.current = tmpId
     setLiveEvents([])
+    // 临时消息带上完整 attachments（含图片 dataUrl），保证乐观渲染与历史一致；落库时主进程会剥离图片数据
+    const sentAttachments = attachments
     setMessages((prev) => [
       ...prev,
-      { id: `user-${stamp}`, conversationId: convId!, role: 'user', content: question, refs: [], createdAt: new Date().toISOString() },
+      { id: `user-${stamp}`, conversationId: convId!, role: 'user', content: question, refs: [], attachments: sentAttachments, createdAt: new Date().toISOString() },
       { id: tmpId, conversationId: convId!, role: 'assistant', content: '', refs: [], events: [], createdAt: new Date().toISOString() },
     ])
     setInput('')
+    setAttachments([])
     setLoading(true)
 
-    const result = await api.chat.ask({ conversationId: convId!, question, modelId, kbIds: selectedKbs, workDir, skillIds: selectedSkills })
+    const result = await api.chat.ask({ conversationId: convId!, question, modelId, kbIds: selectedKbs, workDir, skillIds: selectedSkills, attachments: sentAttachments })
     if (!result.ok) {
-      // chat:error 已负责清理与提示，这里只做兜底
+      // chat:error 已负责清理与提示，这里只做兜底；把附件还给用户避免丢失
       setMessages((prev) => prev.filter((m) => m.id !== tmpId))
+      setAttachments((prev) => [...sentAttachments, ...prev].slice(0, 9))
       streamIdRef.current = null
       loadingRef.current = false
       setLoading(false)
@@ -422,7 +529,20 @@ export default function ChatPage({ kbId, notify, pendingQuestion, onConsumePendi
       </div>
 
       {/* 主区 */}
-      <div className="surface relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-border/70">
+      <div
+        className="surface relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-border/70"
+        onDragOver={(e) => { if (e.dataTransfer?.types?.includes('Files')) { e.preventDefault(); setDragOver(true) } }}
+        onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragOver(false) }}
+        onDrop={(e) => void onDropFiles(e)}
+      >
+        {dragOver && (
+          <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center rounded-xl border-2 border-dashed border-primary/60 bg-primary/10">
+            <div className="flex flex-col items-center gap-2 text-primary">
+              <Paperclip className="size-7" />
+              <span className="text-sm font-medium">松开以添加为附件</span>
+            </div>
+          </div>
+        )}
         <div className="flex h-12 shrink-0 items-center justify-between border-b border-border/60 px-4">
           <div className="flex min-w-0 items-center gap-2.5">
             <div className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-primary/12 text-primary">
@@ -484,7 +604,10 @@ export default function ChatPage({ kbId, notify, pendingQuestion, onConsumePendi
               const events = streaming ? liveEvents : (m.events ?? [])
               return m.role === 'user' ? (
                 <Message key={m.id} from="user">
-                  <MessageContent from="user">{m.content}</MessageContent>
+                  <MessageContent from="user">
+                    {m.content}
+                    <AttachmentChips attachments={m.attachments ?? []} variant="bubble" />
+                  </MessageContent>
                   <MessageAvatar from="user" />
                 </Message>
               ) : (
@@ -639,6 +762,12 @@ export default function ChatPage({ kbId, notify, pendingQuestion, onConsumePendi
         <div className="surface shrink-0 border-t border-border/60 p-3">
           <PromptInput onSubmit={(e) => { e.preventDefault(); if (!ime.isComposingNow()) void send() }}>
             <PromptInputBody>
+              {(attachments.length > 0 || preparing) && (
+                <div className="mb-1.5 flex flex-wrap items-center gap-1.5 px-2">
+                  {preparing && <span className="text-[10px] text-muted-foreground">正在解析附件…</span>}
+                  <AttachmentChips attachments={attachments} onRemove={removeAttachment} />
+                </div>
+              )}
               <PromptInputTextarea
                 value={input}
                 {...ime.imeProps}
@@ -647,11 +776,15 @@ export default function ChatPage({ kbId, notify, pendingQuestion, onConsumePendi
                   // 组合态的 Enter 属于输入法「确定候选词」，放行且不能 preventDefault
                   if (ime.shouldSubmitOnEnter(e) && !e.shiftKey) { e.preventDefault(); void send() }
                 }}
-                placeholder={isWorkMode ? '输入需求，AI 会结合知识库在工作目录中执行…' : '输入问题或需求，Enter 发送，Shift + Enter 换行'}
+                placeholder={isWorkMode ? '输入需求，或拖入文件作为附件…' : '输入问题，或拖入文件/图片作为附件（Enter 发送）'}
               />
             </PromptInputBody>
             <PromptInputFooter>
               <PromptInputTools>
+                <PromptInputButton onClick={() => void pickAttachments()} disabled={preparing} title="添加附件：图片 / 文档 / 代码，或直接拖入对话区">
+                  <Paperclip className="size-3.5 shrink-0" />
+                  <span className="truncate">{attachments.length ? `附件 · ${attachments.length}` : '附件'}</span>
+                </PromptInputButton>
                 <PromptInputButton data-chat-config active={panel === 'model'} onClick={() => setPanel(panel === 'model' ? null : 'model')} title="选择本次对话使用的模型">
                   <Cpu className="size-3.5 shrink-0" />
                   <span className="truncate">{activeModel?.name ?? '选择模型'}</span>
@@ -679,9 +812,9 @@ export default function ChatPage({ kbId, notify, pendingQuestion, onConsumePendi
                   </PromptInputButton>
                 )}
               </PromptInputTools>
-              <PromptInputSubmit disabled={!input.trim() || loading} loading={loading} />
+              <PromptInputSubmit disabled={(!input.trim() && attachments.length === 0) || loading || preparing} loading={loading} />
             </PromptInputFooter>
-            <PromptInputHint>Enter 发送 · Shift + Enter 换行 · 不选择工作目录即纯聊天</PromptInputHint>
+            <PromptInputHint>Enter 发送 · Shift + Enter 换行 · 拖入文件/图片作为附件 · 图片需模型支持视觉能力</PromptInputHint>
           </PromptInput>
         </div>
       </div>

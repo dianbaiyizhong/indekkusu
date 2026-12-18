@@ -1,6 +1,6 @@
 /** AI Elements · Tool：可折叠的工具调用卡片（工作目录 Agent 的每一步操作） */
 import { useState } from 'react'
-import { Check, ChevronDown, ChevronRight, CircleAlert, FilePenLine, FileSearch, FolderTree, Loader2, Search, Wrench } from 'lucide-react'
+import { Check, ChevronDown, ChevronRight, CircleAlert, FilePenLine, FileSearch, FolderTree, Loader2, Search, Terminal, Wrench } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
 /** 工具名 → 中文标签（与主进程 workspace.ts 保持一致） */
@@ -9,6 +9,7 @@ const TOOL_LABELS: Record<string, string> = {
   read_file: '读取文件',
   write_file: '写入文件',
   search_files: '搜索文件',
+  run_command: '执行命令',
 }
 
 export type ToolState = 'running' | 'done' | 'error'
@@ -27,13 +28,15 @@ const ICONS: Record<string, typeof Wrench> = {
   read_file: FileSearch,
   write_file: FilePenLine,
   search_files: Search,
+  run_command: Terminal,
 }
 
 /** 头部摘要：让用户在未展开时也能知道操作对象 */
 export function toolSummary(args: Record<string, unknown>): string {
   const p = typeof args.path === 'string' ? args.path : ''
   const q = typeof args.query === 'string' ? args.query : ''
-  return p || q || ''
+  const c = typeof args.command === 'string' ? args.command : ''
+  return p || q || c || ''
 }
 
 export function ToolHeader({ name, state, summary }: { name: string; state: ToolState; summary?: string }) {

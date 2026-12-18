@@ -119,6 +119,7 @@ function migrate(): void {
       content         TEXT NOT NULL,
       refs            TEXT NOT NULL DEFAULT '[]',
       events          TEXT NOT NULL DEFAULT '[]',
+      attachments     TEXT NOT NULL DEFAULT '[]',
       created_at      TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id);
@@ -194,6 +195,8 @@ function migrate(): void {
     all("SELECT name FROM pragma_table_info('messages')").map((r) => r.name),
   )
   if (!msgCols.has('events')) runRaw("ALTER TABLE messages ADD COLUMN events TEXT NOT NULL DEFAULT '[]'")
+  // 对话附件（文档文本 / 图片元信息；图片 dataUrl 落库时剥离以控制体积）
+  if (!msgCols.has('attachments')) runRaw("ALTER TABLE messages ADD COLUMN attachments TEXT NOT NULL DEFAULT '[]'")
   // 术语字典分层：旧表 (UNIQUE(term) + origin/status) → 系统词典 / 用户词典双表结构
   // 只重建 terms，term_occurrences 通过保留的 id 继续关联；user 词典的行绝不会被系统词典同步改动
   const termCols = new Set(all("SELECT name FROM pragma_table_info('terms')").map((r) => r.name))
@@ -806,8 +809,15 @@ export function listMessages(conversationId: string): ChatMessage[] {
       content: r.content,
       refs: JSON.parse(r.refs || '[]'),
       events: JSON.parse(r.events || '[]') as AgentEvent[],
+      attachments: JSON.parse(r.attachments || '[]'),
       createdAt: r.created_at,
     }))
+}
+
+/** 落库前剥离图片 dataUrl（体积大），仅保留展示所需的元信息 */
+function stripAttachmentData(attachments: ChatMessage['attachments']): ChatMessage['attachments'] {
+  if (!attachments?.length) return attachments
+  return attachments.map((a) => (a.kind === 'image' ? { ...a, dataUrl: undefined } : a))
 }
 
 export function addMessage(
@@ -816,6 +826,7 @@ export function addMessage(
   content: string,
   refs: unknown[] = [],
   events: AgentEvent[] = [],
+  attachments: ChatMessage['attachments'] = [],
 ): ChatMessage {
   const item: ChatMessage = {
     id: randomUUID(),
@@ -824,12 +835,14 @@ export function addMessage(
     content,
     refs: refs as ChatMessage['refs'],
     events,
+    attachments,
     createdAt: now(),
   }
+  const storedAttachments = stripAttachmentData(attachments)
   runRaw('BEGIN')
   try {
-    runRaw('INSERT INTO messages (id, conversation_id, role, content, refs, events, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      [item.id, conversationId, role, content, JSON.stringify(refs), JSON.stringify(events), item.createdAt])
+    runRaw('INSERT INTO messages (id, conversation_id, role, content, refs, events, attachments, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      [item.id, conversationId, role, content, JSON.stringify(refs), JSON.stringify(events), JSON.stringify(storedAttachments), item.createdAt])
     runRaw('COMMIT')
     persist()
   } catch (error) {

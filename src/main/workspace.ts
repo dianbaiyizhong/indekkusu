@@ -1,9 +1,13 @@
 /**
- * 工作目录工具集：选择了工作目录后，Agent 才能调用这些工具读写本地文件。
+ * 工作目录工具集：选择了工作目录后，Agent 才能调用这些工具读写本地文件、执行命令。
  * 所有路径都经过沙箱校验，严格限制在用户选定的工作目录内。
  */
 import fs from 'node:fs'
 import path from 'node:path'
+import { exec } from 'node:child_process'
+import { promisify } from 'node:util'
+
+const execAsync = promisify(exec)
 
 export interface ToolSpec {
   type: 'function'
@@ -72,6 +76,27 @@ export const WORKSPACE_TOOLS: ToolSpec[] = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'run_command',
+      description:
+        '在工作目录内执行一条 shell 命令并等待其结束，返回退出码、标准输出和标准错误。' +
+        '用于编译、测试、运行脚本等需要真实执行环境的场景（如 mvn compile、mvn test、npm install、npm run build、python xxx.py、git status）。' +
+        '命令在当前工作目录下执行；如需在其他子目录运行，用 cwd 指定相对工作目录的路径。' +
+        '长时间命令可设置 timeout（毫秒，默认 120000，最大 600000）。' +
+        '不要把交互命令（如需要手动输入 y/n）或会无限阻塞的服务写进来；失败时根据 stderr 自行修正后重试。',
+      parameters: {
+        type: 'object',
+        properties: {
+          command: { type: 'string', description: '要执行的 shell 命令，如 "mvn -q compile"' },
+          cwd: { type: 'string', description: '可选，相对工作目录的执行子目录，留空为工作目录根目录' },
+          timeout: { type: 'number', description: '可选，超时毫秒数，默认 120000，最大 600000' },
+        },
+        required: ['command'],
+      },
+    },
+  },
 ]
 
 const IGNORED = new Set([
@@ -85,6 +110,9 @@ const MAX_LIST = 200
 const MAX_READ = 200 * 1024
 const MAX_WRITE = 1024 * 1024
 const MAX_SEARCH_LINES = 60
+const MAX_COMMAND_OUTPUT = 2 * 1024 * 1024 // exec 缓冲区上限（返回给模型前还会再截断）
+const DEFAULT_TIMEOUT = 120_000
+const MAX_TIMEOUT = 600_000
 
 /** 校验并解析相对路径，越界直接抛错 */
 export function resolveInside(workDir: string, rel = ''): string {
@@ -101,6 +129,20 @@ export function resolveInside(workDir: string, rel = ''): string {
 
 function str(args: Record<string, unknown>, key: string): string {
   return typeof args[key] === 'string' ? String(args[key]).trim() : ''
+}
+
+/**
+ * 明显破坏性命令的防呆拦截。注意 shell 内部可以再 cd，cwd 沙箱挡不住，
+ * 所以这里必须拦截「删除根目录 / 格式化 / 关机 / fork bomb」这类不可逆操作。
+ */
+function looksDangerous(command: string): boolean {
+  const c = command.toLowerCase().replace(/\s+/g, ' ')
+  const patterns = [
+    'rm -rf /', 'rm -fr /', 'rm -rf ~', 'rm -rf *', 'rm -r /',
+    ':(){ :|:& };:', 'mkfs', 'dd if=', 'shutdown', 'reboot', 'halt',
+    'format c:', 'diskpart', '> /dev/sda', '> /dev/hda',
+  ]
+  return patterns.some((p) => c.includes(p))
 }
 
 function collect(dir: string, root: string, depth: number, out: string[], dirs: string[]): void {
@@ -141,8 +183,43 @@ function textFiles(dir: string, root: string, depth: number, out: string[]): voi
   }
 }
 
+/** 执行命令，返回给模型的文本结果（错误也以文本返回，便于模型自我纠正） */
+async function runCommandTool(workDir: string, args: Record<string, unknown>): Promise<string> {
+  const command = str(args, 'command')
+  if (!command) return '错误：缺少 command 参数'
+  if (looksDangerous(command)) return '错误：命令包含被拦截的高危操作（删除根目录 / 格式化 / 关机 / fork bomb 等），已拒绝执行'
+
+  let cwd: string
+  try {
+    cwd = resolveInside(workDir, str(args, 'cwd'))
+  } catch (error) {
+    return `错误：${error instanceof Error ? error.message : String(error)}`
+  }
+
+  const rawTimeout = typeof args.timeout === 'number' && Number.isFinite(args.timeout) ? args.timeout : DEFAULT_TIMEOUT
+  const timeout = Math.min(Math.max(1, Math.floor(rawTimeout)), MAX_TIMEOUT)
+
+  try {
+    const { stdout, stderr } = await execAsync(command, { cwd, timeout, maxBuffer: MAX_COMMAND_OUTPUT, windowsHide: true })
+    const parts = [`退出码: 0`]
+    if (stdout) parts.push(`--- stdout ---\n${stdout}`)
+    if (stderr) parts.push(`--- stderr ---\n${stderr}`)
+    if (!stdout && !stderr) parts.push('（命令执行成功，无输出）')
+    return parts.join('\n\n')
+  } catch (error) {
+    const e = error as { killed?: boolean; code?: number | string; stdout?: string; stderr?: string; message?: string }
+    const parts = [
+      `退出码: ${e.code ?? '未知'}${e.killed ? '（已超时被终止）' : ''}`,
+      `错误: ${e.message ?? String(error)}`,
+    ]
+    if (e.stdout) parts.push(`--- stdout ---\n${e.stdout}`)
+    if (e.stderr) parts.push(`--- stderr ---\n${e.stderr}`)
+    return parts.join('\n\n')
+  }
+}
+
 /** 执行一个工具，返回给模型的文本结果（错误也以文本返回，便于模型自我纠正） */
-export function runWorkspaceTool(workDir: string, name: string, args: Record<string, unknown>): string {
+export async function runWorkspaceTool(workDir: string, name: string, args: Record<string, unknown>): Promise<string> {
   try {
     switch (name) {
       case 'list_files': {
@@ -199,6 +276,8 @@ export function runWorkspaceTool(workDir: string, name: string, args: Record<str
         }
         return matched.length ? matched.join('\n') : `未找到包含「${query}」的内容`
       }
+      case 'run_command':
+        return await runCommandTool(workDir, args)
       default:
         return `错误：未知工具 ${name}`
     }
@@ -213,4 +292,5 @@ export const TOOL_LABELS: Record<string, string> = {
   read_file: '读取文件',
   write_file: '写入文件',
   search_files: '搜索文件',
+  run_command: '执行命令',
 }
