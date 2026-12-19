@@ -12,6 +12,7 @@ import {
   FolderOpen, Copy,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from '@/renderer/components/ui/select'
 import { Button } from '@/renderer/components/ui/button'
 import { Badge } from '@/renderer/components/ui/badge'
 import { Card, CardContent } from '@/renderer/components/ui/card'
@@ -45,7 +46,7 @@ const CATEGORY_LABEL: Record<TermCategory, string> = {
   middleware: '中间件', infra: '基础设施', tool: '工具',
   concept: '技术概念', other: '其他',
 }
-const control = 'h-8 rounded-lg border border-border/70 bg-background/60 px-2 text-[11px] text-foreground outline-none focus:border-primary/50'
+const control = 'h-8 rounded-lg border border-border/70 bg-transparent px-2 text-[11px] text-foreground outline-none focus:border-primary/50'
 
 function DictionaryBadge({ dictionary }: { dictionary: TermDictionary }) {
   return dictionary === 'system'
@@ -466,22 +467,30 @@ export default function TermsPage({ notify }: Props) {
                   <button onClick={() => setShowAllTerms(false)} className={cn('rounded-md px-2.5 py-1 text-[10px] transition-colors', !showAllTerms ? 'bg-primary/15 text-primary' : 'text-muted-foreground hover:text-foreground')}>有关联节点</button>
                   <button onClick={() => setShowAllTerms(true)} className={cn('rounded-md px-2.5 py-1 text-[10px] transition-colors', showAllTerms ? 'bg-primary/15 text-primary' : 'text-muted-foreground hover:text-foreground')}>所有词典</button>
                 </div>
-                <select value={graphKb} onChange={(e) => setGraphKb(e.target.value)} className={control} title="只看某个知识库">
-                  <option value="">全部知识库</option>
-                  {kbs.map((k) => <option key={k.id} value={k.id}>{k.name}</option>)}
-                </select>
-                <select value={layoutType} onChange={(e) => setLayoutType(e.target.value as GraphLayoutType)} className={control} title={GRAPH_LAYOUT_MAP[layoutType].label}>
-                  {GRAPH_LAYOUT_GROUPS.map((group) => (
-                    <optgroup key={group} label={group}>
-                      {GRAPH_LAYOUTS.filter((l) => l.group === group).map((l) => (
-                        <option key={l.type} value={l.type}>{l.label}</option>
-                      ))}
-                    </optgroup>
-                  ))}
-                </select>
-                <select value={paletteName} onChange={(e) => setPaletteName(e.target.value as PaletteName)} className={control} title="图谱配色">
-                  {(Object.keys(PALETTES) as PaletteName[]).map((p) => <option key={p} value={p}>{PALETTES[p].label}</option>)}
-                </select>
+                <Select value={graphKb || '__all'} onValueChange={(v) => setGraphKb(v === '__all' ? '' : v)}>
+                  <SelectTrigger className={cn(control, 'w-auto')} title="只看某个知识库"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__all">全部知识库</SelectItem>
+                    {kbs.map((k) => <SelectItem key={k.id} value={k.id}>{k.name}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+                <Select value={layoutType} onValueChange={(v) => setLayoutType(v as GraphLayoutType)}>
+                  <SelectTrigger className={cn(control, 'w-auto')} title={GRAPH_LAYOUT_MAP[layoutType].label}><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {GRAPH_LAYOUT_GROUPS.map((group) => (
+                      <SelectGroup key={group}>
+                        <SelectLabel>{group}</SelectLabel>
+                        {GRAPH_LAYOUTS.filter((l) => l.group === group).map((l) => (
+                          <SelectItem key={l.type} value={l.type}>{l.label}</SelectItem>
+                        ))}
+                      </SelectGroup>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <Select value={paletteName} onValueChange={(v) => setPaletteName(v as PaletteName)}>
+                  <SelectTrigger className={cn(control, 'w-auto')} title="图谱配色"><SelectValue /></SelectTrigger>
+                  <SelectContent>{(Object.keys(PALETTES) as PaletteName[]).map((p) => <SelectItem key={p} value={p}>{PALETTES[p].label}</SelectItem>)}</SelectContent>
+                </Select>
                 <span className="text-[10px] text-muted-foreground">{displayGraph.stats.terms} 词 · {displayGraph.stats.projects} 工程 · {displayGraph.stats.documents} 文档 · {displayGraph.stats.links} 连线</span>
                 {displayGraph.truncated && (
                   <span className="text-[10px] text-amber-400" title="出处远多于渲染上限：已按词频优先保留最高频的词-文档关系，文档节点同样封顶，避免布局卡死。点词条看完整出处。">
@@ -507,10 +516,13 @@ export default function TermsPage({ notify }: Props) {
                   <button onClick={() => setDictionary('user')} className={cn('rounded-md px-2.5 py-1 text-[10px] transition-colors', dictionary === 'user' ? 'bg-primary/15 text-primary' : 'text-muted-foreground hover:text-foreground')}>用户词典</button>
                 </div>
                 <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜索词 / 显示名 / 备注" className={cn(control, 'w-[190px]')} />
-                <select value={categoryFilter} onChange={(e) => setCategoryFilter(e.target.value as typeof categoryFilter)} className={control} title="按词条类别筛选">
-                  <option value="all">全部类别</option>
-                  {(Object.keys(CATEGORY_LABEL) as TermCategory[]).map((c) => <option key={c} value={c}>{CATEGORY_LABEL[c]}</option>)}
-                </select>
+                <Select value={categoryFilter} onValueChange={(v) => setCategoryFilter(v as typeof categoryFilter)}>
+                  <SelectTrigger className={cn(control, 'w-auto')} title="按词条类别筛选"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">全部类别</SelectItem>
+                    {(Object.keys(CATEGORY_LABEL) as TermCategory[]).map((c) => <SelectItem key={c} value={c}>{CATEGORY_LABEL[c]}</SelectItem>)}
+                  </SelectContent>
+                </Select>
                 <button onClick={() => setOnlyIcons((v) => !v)} className={cn('rounded-lg border px-2.5 py-1 text-[10px] transition-colors', onlyIcons ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400' : 'border-border/60 bg-background/40 text-muted-foreground hover:text-foreground')} title="只看带 Logo 的词条">
                   只看有图标
                 </button>
@@ -572,17 +584,21 @@ export default function TermsPage({ notify }: Props) {
                 <div className="ml-auto flex items-center gap-1">
                   <button onClick={() => setPage(1)} disabled={currentPage <= 1} className="h-6 rounded border border-border/60 px-1.5 transition-colors hover:text-foreground disabled:pointer-events-none disabled:opacity-40" title="第一页">«</button>
                   <button onClick={() => setPage(currentPage - 1)} disabled={currentPage <= 1} className="h-6 rounded border border-border/60 px-1.5 transition-colors hover:text-foreground disabled:pointer-events-none disabled:opacity-40">上一页</button>
-                  <select value={currentPage} onChange={(e) => setPage(Number(e.target.value))} className="h-6 rounded border border-border/60 bg-background/60 px-1 outline-none" title="跳到指定页">
-                    {Array.from({ length: pageCount }, (_, i) => i + 1).map((n) => (
-                      <option key={n} value={n}>第 {n} 页</option>
-                    ))}
-                  </select>
+                  <Select value={String(currentPage)} onValueChange={(v) => setPage(Number(v))}>
+                    <SelectTrigger className="h-6 w-auto rounded border border-border/60 bg-transparent px-1 text-[10px]" title="跳到指定页"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      {Array.from({ length: pageCount }, (_, i) => i + 1).map((n) => (
+                        <SelectItem key={n} value={String(n)}>第 {n} 页</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                   <span className="tabular-nums">/ {pageCount} 页</span>
                   <button onClick={() => setPage(currentPage + 1)} disabled={currentPage >= pageCount} className="h-6 rounded border border-border/60 px-1.5 transition-colors hover:text-foreground disabled:pointer-events-none disabled:opacity-40">下一页</button>
                   <button onClick={() => setPage(pageCount)} disabled={currentPage >= pageCount} className="h-6 rounded border border-border/60 px-1.5 transition-colors hover:text-foreground disabled:pointer-events-none disabled:opacity-40" title="最后一页">»</button>
-                  <select value={pageSize} onChange={(e) => setPageSize(Number(e.target.value))} className="ml-1 h-6 rounded border border-border/60 bg-background/60 px-1 outline-none" title="每页条数">
-                    {[20, 50, 100, 200, 500].map((n) => <option key={n} value={n}>{n} 条/页</option>)}
-                  </select>
+                  <Select value={String(pageSize)} onValueChange={(v) => setPageSize(Number(v))}>
+                    <SelectTrigger className="ml-1 h-6 w-auto rounded border border-border/60 bg-transparent px-1 text-[10px]" title="每页条数"><SelectValue /></SelectTrigger>
+                    <SelectContent>{[20, 50, 100, 200, 500].map((n) => <SelectItem key={n} value={String(n)}>{n} 条/页</SelectItem>)}</SelectContent>
+                  </Select>
                 </div>
               </div>
             </TabsContent>
@@ -673,9 +689,10 @@ export default function TermsPage({ notify }: Props) {
               </div>
               <div>
                 <label className="mb-1 block text-[10px] text-muted-foreground">类别</label>
-                <select value={editing.category} onChange={(e) => setEditing({ ...editing, category: e.target.value as TermCategory })} className={cn(control, 'w-full')}>
-                  {(Object.keys(CATEGORY_LABEL) as TermCategory[]).map((c) => <option key={c} value={c}>{CATEGORY_LABEL[c]}</option>)}
-                </select>
+                <Select value={editing.category} onValueChange={(v) => setEditing({ ...editing, category: v as TermCategory })}>
+                  <SelectTrigger className={cn(control, 'w-full')}><SelectValue /></SelectTrigger>
+                  <SelectContent>{(Object.keys(CATEGORY_LABEL) as TermCategory[]).map((c) => <SelectItem key={c} value={c}>{CATEGORY_LABEL[c]}</SelectItem>)}</SelectContent>
+                </Select>
               </div>
               <div>
                 <label className="mb-1 block text-[10px] text-muted-foreground">备注</label>

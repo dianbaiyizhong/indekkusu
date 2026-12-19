@@ -11,6 +11,7 @@ import { cn } from '@/lib/utils'
 import { useImeGuard } from '@/lib/ime'
 import { Button } from '@/renderer/components/ui/button'
 import { Badge } from '@/renderer/components/ui/badge'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/renderer/components/ui/select'
 import { Card, CardContent } from '@/renderer/components/ui/card'
 import { api, errorMessage, unwrap } from '../../api'
 import type { SearchHit, SearchIndexStatus } from '@/shared/types'
@@ -183,9 +184,10 @@ export default function SearchLab({ kbId, kbName, notify, onAsk }: Props) {
                 className={cn(control, 'h-9 w-full pl-3 pr-3')}
               />
             </div>
-            <select value={limit} onChange={(e) => setLimit(Number(e.target.value))} className={control} title="返回条数">
-              {[3, 6, 10, 15].map((n) => <option key={n} value={n}>Top {n}</option>)}
-            </select>
+            <Select value={String(limit)} onValueChange={(v) => setLimit(Number(v))}>
+              <SelectTrigger className={cn(control, 'w-auto')} title="返回条数"><SelectValue /></SelectTrigger>
+              <SelectContent>{[3, 6, 10, 15].map((n) => <SelectItem key={n} value={String(n)}>Top {n}</SelectItem>)}</SelectContent>
+            </Select>
             <Button size="sm" className="h-9 shrink-0 text-[11px]" onClick={() => void runSearch()} disabled={searching || !query.trim()}>
               {searching ? <Loader2 className="size-3.5 animate-spin" /> : <Search className="size-3.5" />}检索
             </Button>

@@ -3,6 +3,7 @@ import {
   GitBranch, Loader2, LockKeyhole, Save, Trash2, CheckCircle2, Search, X, Check, RefreshCw, Link2,
 } from 'lucide-react'
 import { Button } from '@/renderer/components/ui/button'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/renderer/components/ui/select'
 import { Input } from '@/renderer/components/ui/input'
 import { Label } from '@/renderer/components/ui/label'
 import { cn } from '@/lib/utils'
@@ -162,13 +163,10 @@ export default function GitImportPanel({
       <div className="grid grid-cols-2 gap-2.5">
         <div className="space-y-1.5">
           <Label className="text-[11px]">Git 平台</Label>
-          <select
-            value={platform}
-            onChange={(e) => setPlatform(e.target.value)}
-            className="h-8 w-full rounded-md border border-input bg-transparent px-2 text-xs"
-          >
-            {PLATFORMS.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
-          </select>
+          <Select value={platform} onValueChange={(v) => setPlatform(v)}>
+            <SelectTrigger className="h-8 w-full rounded-md border border-input bg-transparent px-2 text-xs" title="Git 平台"><SelectValue /></SelectTrigger>
+            <SelectContent>{PLATFORMS.map((p) => <SelectItem key={p.value} value={p.value}>{p.label}</SelectItem>)}</SelectContent>
+          </Select>
         </div>
         <div className="space-y-1.5">
           <Label className="text-[11px]">服务器地址（自建必填）</Label>

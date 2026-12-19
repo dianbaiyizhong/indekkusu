@@ -6,6 +6,7 @@
 import { useEffect, useState } from 'react'
 import { Wand2, Plus, Pencil, Trash2, Check, X, Sparkles, FolderUp, Link2, Package, FolderOpen, Loader2, Database, RefreshCw } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/renderer/components/ui/select'
 import { Button } from '@/renderer/components/ui/button'
 import { Badge } from '@/renderer/components/ui/badge'
 import { Input } from '@/renderer/components/ui/input'
@@ -281,14 +282,13 @@ export default function SkillsPage({ notify }: { notify: (msg: string, kind?: 'o
             <CardContent className="space-y-3">
               <div>
                 <Label className="mb-1.5 block text-xs">选择知识库</Label>
-                <select
-                  value={kbId}
-                  onChange={(e) => void selectKb(e.target.value)}
-                  className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs"
-                >
-                  <option value="">— 请选择 —</option>
-                  {kbList.map((kb) => <option key={kb.id} value={kb.id}>{kb.name}</option>)}
-                </select>
+                <Select value={kbId || '__none'} onValueChange={(v) => void selectKb(v === '__none' ? '' : v)}>
+                  <SelectTrigger className="h-8 w-full rounded-md border border-input bg-transparent px-2 text-xs"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__none">— 请选择 —</SelectItem>
+                    {kbList.map((kb) => <SelectItem key={kb.id} value={kb.id}>{kb.name}</SelectItem>)}
+                  </SelectContent>
+                </Select>
               </div>
 
               {previewing && (

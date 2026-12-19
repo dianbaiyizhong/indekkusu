@@ -4,6 +4,7 @@
  */
 import { useMemo, useState } from 'react'
 import { Activity, Cloud, Clock3, Layers3, Sparkles, TriangleAlert, BarChart3 } from 'lucide-react'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/renderer/components/ui/select'
 import { Card } from '@/renderer/components/ui/card'
 import { cn } from '@/lib/utils'
 import type { AppAnalysis, AppUsage, InstalledApp, UsageCapabilities } from '@/shared/types'
@@ -37,7 +38,7 @@ export function UsageInsights({ apps, usage, analyses, icons, capabilities, load
   const top10Seconds = items.slice(0, 10).reduce((s, i) => s + i.seconds, 0)
   const share = (v: number, total: number) => total > 0 ? `${(v / total * 100).toFixed(1)}%` : '—'
 
-  const control = 'h-7 rounded-lg border border-border/70 bg-background/60 px-2 text-[10px] text-foreground outline-none focus:border-primary/50'
+  const control = 'h-7 rounded-lg border border-border/70 bg-transparent px-2 text-[10px] text-foreground outline-none focus:border-primary/50'
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
@@ -51,17 +52,20 @@ export function UsageInsights({ apps, usage, analyses, icons, capabilities, load
         <span className="hidden text-[10px] text-muted-foreground xl:inline">字号 / 条长 / 扇区均由时长权重驱动，点击可查看应用详情</span>
         <div className="ml-auto flex flex-wrap items-center gap-1.5">
           <span className="text-[10px] text-muted-foreground">词云形状</span>
-          <select value={shape} onChange={(e) => setShape(e.target.value as CloudShape)} className={control} title="词云形状">
-            {CLOUD_SHAPES.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
-          </select>
+          <Select value={shape} onValueChange={(v) => setShape(v as CloudShape)}>
+            <SelectTrigger className={cn(control, 'w-auto')} title="词云形状"><SelectValue /></SelectTrigger>
+            <SelectContent>{CLOUD_SHAPES.map((s) => <SelectItem key={s.value} value={s.value}>{s.label}</SelectItem>)}</SelectContent>
+          </Select>
           <span className="text-[10px] text-muted-foreground">配色</span>
-          <select value={paletteName} onChange={(e) => setPaletteName(e.target.value as PaletteName)} className={control} title="配色方案">
-            {Object.entries(PALETTES).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
-          </select>
+          <Select value={paletteName} onValueChange={(v) => setPaletteName(v as PaletteName)}>
+            <SelectTrigger className={cn(control, 'w-auto')} title="配色方案"><SelectValue /></SelectTrigger>
+            <SelectContent>{Object.entries(PALETTES).map(([k, v]) => <SelectItem key={k} value={k}>{v.label}</SelectItem>)}</SelectContent>
+          </Select>
           <span className="text-[10px] text-muted-foreground">词数</span>
-          <select value={topN} onChange={(e) => setTopN(Number(e.target.value))} className={control} title="词云展示的应用数量">
-            {[20, 30, 40, 60, 80].map((n) => <option key={n} value={n}>Top {n}</option>)}
-          </select>
+          <Select value={String(topN)} onValueChange={(v) => setTopN(Number(v))}>
+            <SelectTrigger className={cn(control, 'w-auto')} title="词云展示的应用数量"><SelectValue /></SelectTrigger>
+            <SelectContent>{[20, 30, 40, 60, 80].map((n) => <SelectItem key={n} value={String(n)}>Top {n}</SelectItem>)}</SelectContent>
+          </Select>
         </div>
       </div>
 
@@ -108,9 +112,10 @@ export function UsageInsights({ apps, usage, analyses, icons, capabilities, load
               <div className="flex shrink-0 items-center gap-2 border-b border-border/60 px-3 py-2">
                 <BarChart3 className="size-3.5 text-primary" />
                 <span className="text-[11px] font-semibold">时长排行榜</span>
-                <select value={rankCount} onChange={(e) => setRankCount(Number(e.target.value))} className="ml-auto h-6 rounded border border-border/70 bg-background/60 px-1.5 text-[10px] outline-none" title="榜单条数">
-                  {[6, 10, 15].map((n) => <option key={n} value={n}>Top {n}</option>)}
-                </select>
+                <Select value={String(rankCount)} onValueChange={(v) => setRankCount(Number(v))}>
+                  <SelectTrigger className="ml-auto h-6 w-auto rounded border border-border/70 bg-transparent px-1.5 text-[10px]" title="榜单条数"><SelectValue /></SelectTrigger>
+                  <SelectContent>{[6, 10, 15].map((n) => <SelectItem key={n} value={String(n)}>Top {n}</SelectItem>)}</SelectContent>
+                </Select>
               </div>
               <div className="min-h-0 flex-1 py-1">
                 <DurationRankChart items={items} count={rankCount} paletteName={paletteName} theme={theme} mode={mode} onPick={onPickApp} />

@@ -10,6 +10,7 @@ import {
   Image as ImageIcon, Cloud, LayoutList,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/renderer/components/ui/select'
 import { Button } from '@/renderer/components/ui/button'
 import { Badge } from '@/renderer/components/ui/badge'
 import { Card } from '@/renderer/components/ui/card'
@@ -149,7 +150,7 @@ export default function ApplicationsPage({ notify }: Props) {
   const [scope, setScope] = useState<AnalyzeScope>('missing')
   const [menuOpen, setMenuOpen] = useState(false)
   const [view, setView] = useState<'list' | 'insight'>('list')
-  const modelSelectRef = useRef<HTMLSelectElement>(null)
+  const modelSelectRef = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -386,27 +387,22 @@ export default function ApplicationsPage({ notify }: Props) {
       {/* 主操作条：模型 + 范围 + 唯一主按钮；分析中就地显示进度 */}
       <div className="flex shrink-0 flex-wrap items-center gap-2 rounded-lg border border-border/70 bg-card/40 px-3 py-2">
         <span className="shrink-0 text-[10px] text-muted-foreground">分析模型</span>
-        <select
-          ref={modelSelectRef}
-          value={modelId}
-          onChange={(e) => setModelId(e.target.value)}
-          className="h-7 max-w-[150px] rounded-lg border border-border/70 bg-background/60 px-2 text-[11px] text-foreground outline-none focus:border-primary/50"
-          title="分析使用的模型"
-        >
-          <option value="">选择模型</option>
-          {models.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
-        </select>
+        <Select value={modelId || '__none'} onValueChange={(v) => setModelId(v === '__none' ? '' : v)}>
+          <SelectTrigger ref={modelSelectRef} className="h-7 max-w-[150px] w-auto rounded-lg border border-border/70 bg-transparent px-2 text-[11px]" title="分析使用的模型"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="__none">选择模型</SelectItem>
+            {models.map((m) => <SelectItem key={m.id} value={m.id}>{m.name}</SelectItem>)}
+          </SelectContent>
+        </Select>
         <span className="ml-1 shrink-0 text-[10px] text-muted-foreground">分析范围</span>
-        <select
-          value={scope}
-          onChange={(e) => setScope(e.target.value as AnalyzeScope)}
-          className="h-7 max-w-[210px] rounded-lg border border-border/70 bg-background/60 px-2 text-[11px] text-foreground outline-none focus:border-primary/50"
-          title="本次分析覆盖哪些应用"
-        >
-          <option value="missing">待分析的应用（{missing.length}）</option>
-          <option value="all">全部应用（{apps.length}，重新分析）</option>
-          {selected && <option value="current">仅当前应用（{selected.name}）</option>}
-        </select>
+        <Select value={scope} onValueChange={(v) => setScope(v as AnalyzeScope)}>
+          <SelectTrigger className="h-7 max-w-[210px] w-auto rounded-lg border border-border/70 bg-transparent px-2 text-[11px]" title="本次分析覆盖哪些应用"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="missing">待分析的应用（{missing.length}）</SelectItem>
+            <SelectItem value="all">全部应用（{apps.length}，重新分析）</SelectItem>
+            {selected && <SelectItem value="current">仅当前应用（{selected.name}）</SelectItem>}
+          </SelectContent>
+        </Select>
         {analyzing ? (
           <div className="flex min-w-0 flex-1 items-center gap-2 px-2">
             <Loader2 className="size-3 shrink-0 animate-spin text-primary" />
@@ -504,17 +500,15 @@ export default function ApplicationsPage({ notify }: Props) {
             </div>
             <div className="flex items-center gap-2">
               <span className="shrink-0 text-[10px] text-muted-foreground">排序</span>
-              <select
-                value={sort}
-                onChange={(e) => setSort(e.target.value as SortKey)}
-                className="h-7 min-w-0 flex-1 rounded-lg border border-border/70 bg-background/60 px-2 text-[10px] text-foreground outline-none"
-                title="按本机使用数据排序"
-              >
-                <option value="name">名称（默认）</option>
-                <option value="count">使用次数 ↓</option>
-                <option value="recent">最近使用 ↓</option>
-                <option value="duration">使用时长 ↓</option>
-              </select>
+              <Select value={sort} onValueChange={(v) => setSort(v as SortKey)}>
+                <SelectTrigger className="h-7 min-w-0 flex-1 rounded-lg border border-border/70 bg-transparent px-2 text-[10px]" title="按本机使用数据排序"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="name">名称（默认）</SelectItem>
+                  <SelectItem value="count">使用次数 ↓</SelectItem>
+                  <SelectItem value="recent">最近使用 ↓</SelectItem>
+                  <SelectItem value="duration">使用时长 ↓</SelectItem>
+                </SelectContent>
+              </Select>
               <span className="shrink-0 text-[10px] text-muted-foreground/70">{filtered.length} 项</span>
             </div>
             <div className="flex flex-wrap gap-1">

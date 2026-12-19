@@ -7,6 +7,7 @@
  */
 import { useEffect, useRef, useState } from 'react'
 import { Loader2 } from 'lucide-react'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/renderer/components/ui/select'
 import Graph from 'graphology'
 import Sigma, { DEFAULT_STYLES } from 'sigma'
 import type { NodeDisplayData, EdgeDisplayData } from 'sigma/types'
@@ -909,10 +910,10 @@ export function TermGraphChart({ graph, theme, paletteName, layoutType, onPick }
         )}
         <div className="flex items-center gap-1">
           <button onClick={() => stepZoom(-1)} className="size-6 rounded border border-border/60 hover:bg-accent/40" title="缩小">−</button>
-          <select value={zoomScale} onChange={(e) => applyZoom(Number(e.target.value))}
-            className="h-6 min-w-0 flex-1 rounded border border-border/60 bg-background/60 px-1 text-[10px] outline-none" title="相对「适配视野」的缩放倍率">
-            {ZOOM_STEPS.map((s) => <option key={s} value={s}>{Math.round(s * 100)}%</option>)}
-          </select>
+          <Select value={String(zoomScale)} onValueChange={(v) => applyZoom(Number(v))}>
+            <SelectTrigger className="h-6 min-w-0 flex-1 rounded border border-border/60 bg-transparent px-1 text-[10px]" title="相对「适配视野」的缩放倍率"><SelectValue /></SelectTrigger>
+            <SelectContent>{ZOOM_STEPS.map((s) => <SelectItem key={s} value={String(s)}>{Math.round(s * 100)}%</SelectItem>)}</SelectContent>
+          </Select>
           <button onClick={() => stepZoom(1)} className="size-6 rounded border border-border/60 hover:bg-accent/40" title="放大">+</button>
           <button onClick={() => { applyZoom(1); void rendererRef.current?.getCamera().reset() }}
             className="h-6 rounded border border-border/60 px-1.5 text-muted-foreground hover:text-foreground" title="回到适配视野">适配</button>
