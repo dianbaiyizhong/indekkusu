@@ -1050,6 +1050,20 @@ export function registerIpc(): void {
   ipcMain.handle('app:openDataDir', (): IpcResult<boolean> => {
     try { shell.showItemInFolder(db.getDbPath()); return ok(true) } catch (error) { return fail(error) }
   })
+  /** 用系统文件管理器打开一个本地目录（仅目录；shell.openPath 返回空串表示成功） */
+  ipcMain.handle('app:openPath', async (_e, target: string): Promise<IpcResult<string>> => {
+    try {
+      if (!target || typeof target !== 'string' || !path.isAbsolute(target)) {
+        return fail(new Error('无效路径：必须是绝对路径'))
+      }
+      const stat = await fs.promises.stat(target)
+      if (!stat.isDirectory()) return fail(new Error('该路径不是目录'))
+      const err = await shell.openPath(target)
+      return err ? fail(new Error(err)) : ok('')
+    } catch (error) {
+      return fail(error)
+    }
+  })
 
   ipcMain.handle('chat:ask', async (event, payload: AskPayload) => {
     const { conversationId, question, modelId, kbIds, workDir, skillIds, attachments } = payload

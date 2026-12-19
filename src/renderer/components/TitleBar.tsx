@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
-import { Minus, Square, X, Sparkles, Loader2 } from 'lucide-react'
+import { Minus, Square, X, Loader2 } from 'lucide-react'
+import appIcon from '@/renderer/assets/app-icon.png'
 import type { IndexLoadingStatus } from '@/shared/types'
 import { api } from '../api'
 
@@ -24,9 +25,12 @@ export default function TitleBar() {
   return (
     <div className="titlebar-drag chrome-panel relative z-30 flex h-11 shrink-0 select-none items-center justify-between border-b border-border/40 px-3">
       <div className="flex items-center gap-2.5">
-        <div className="flex size-6 items-center justify-center rounded-[7px] bg-gradient-to-br from-violet-500 via-indigo-500 to-sky-500 shadow-[0_0_16px_-4px] shadow-indigo-500/80">
-          <Sparkles className="size-3.5 text-white" strokeWidth={2.4} />
-        </div>
+        <img
+          src={appIcon}
+          alt="Indekkusu"
+          className="size-6 rounded-[7px] object-cover"
+          draggable={false}
+        />
         <span className="text-[13px] font-semibold tracking-tight">Indekkusu</span>
         <span className="rounded border border-border/70 bg-muted/40 px-1.5 py-0.5 text-[10px] text-muted-foreground">
           本地知识库智能体

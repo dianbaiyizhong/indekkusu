@@ -87,6 +87,8 @@ interface ElectronApi {
   app: {
     dataPath: () => Promise<IpcResult<{ path: string; dir: string }>>
     openDataDir: () => Promise<IpcResult<boolean>>
+    /** 用系统文件管理器打开本地目录；成功返回空串 */
+    openPath: (target: string) => Promise<IpcResult<string>>
   }
   window: {
     minimize: () => Promise<unknown>

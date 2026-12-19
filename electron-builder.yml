@@ -14,6 +14,30 @@ extraResources:
     to: sql-wasm.wasm
   - from: data/lexicon/indekkusu.db
     to: lexicon/indekkusu.db
+  - from: build/icon.ico
+    to: app.ico
+mac:
+  icon: build/icon.icns
+  # 无 Apple Developer 证书时跳过签名（ad-hoc）；如需公证分发再改为证书 ID
+  identity: null
+  category: public.app-category.productivity
+  target:
+    - target: dmg
+      arch:
+        - universal
+    - target: zip
+      arch:
+        - universal
+  artifactName: ${productName}-${version}-mac-${arch}.${ext}
+dmg:
+  title: Indekkusu
+  contents:
+    - x: 130
+      y: 220
+    - x: 410
+      y: 220
+      type: link
+      path: /Applications
 win:
   icon: build/icon.ico
   target:

@@ -8,7 +8,7 @@ import { useEffect, useRef, useState } from 'react'
 import {
   Plus, Trash2, Sparkles, MessageSquareText, FolderOpen, LibraryBig, Cpu, X,
   Check, Layers, BookOpen, ArrowUpRight, Wrench, ScanSearch, Loader2, CircleAlert, Wand2, Package,
-  Paperclip, FileText, Image as ImageIcon,
+  Paperclip, FileText, Image as ImageIcon, ExternalLink,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useImeGuard } from '@/lib/ime'
@@ -146,6 +146,8 @@ export default function ChatPage({ kbId, notify, pendingQuestion, onConsumePendi
   const [modelId, setModelId] = useState('')
   const [selectedKbs, setSelectedKbs] = useState<string[]>([])
   const [workDir, setWorkDir] = useState('')
+  /** 顶栏工作目录入口的小菜单：打开目录 / 更换目录 */
+  const [dirMenuOpen, setDirMenuOpen] = useState(false)
   const [skills, setSkills] = useState<Skill[]>([])
   const [selectedSkills, setSelectedSkills] = useState<string[]>([])
   const [panel, setPanel] = useState<Panel>(null)
@@ -418,6 +420,13 @@ export default function ChatPage({ kbId, notify, pendingQuestion, onConsumePendi
     } catch (error) { notify(errorMessage(error), 'err') }
   }
 
+  /** 用系统文件管理器打开当前工作目录 */
+  function openWorkDirInManager() {
+    void api.app.openPath(workDir)
+      .then((r) => { if (!r.ok) notify(errorMessage(r.error), 'err') })
+      .catch((error) => notify(errorMessage(error), 'err'))
+  }
+
   function toggleKb(id: string) {
     setSelectedKbs((prev) => prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id])
   }
@@ -562,7 +571,38 @@ export default function ChatPage({ kbId, notify, pendingQuestion, onConsumePendi
             {isWorkMode && (
               <>
                 <span className="text-border">|</span>
-                <span className="flex max-w-[180px] items-center gap-1 truncate"><FolderOpen className="size-3" />{workDir.split(/[\\/]/).pop()}</span>
+                <div className="relative">
+                  <button
+                    onClick={() => setDirMenuOpen((v) => !v)}
+                    className={cn(
+                      'flex max-w-[180px] cursor-pointer items-center gap-1 truncate rounded px-1 py-0.5 transition-colors hover:text-foreground',
+                      dirMenuOpen && 'bg-muted/50 text-foreground',
+                    )}
+                    title={`工作目录：${workDir}（点击打开或更换）`}
+                  >
+                    <FolderOpen className="size-3 shrink-0" />{workDir.split(/[\\/]/).pop()}
+                  </button>
+                  {dirMenuOpen && (
+                    <>
+                      <div className="fixed inset-0 z-40" onClick={() => setDirMenuOpen(false)} />
+                      <div className="absolute right-0 top-full z-50 mt-1 w-48 overflow-hidden rounded-lg border border-border/60 bg-popover py-1 shadow-md">
+                        <div className="break-all px-3 pb-1.5 pt-1 text-[9px] leading-snug text-muted-foreground" title={workDir}>{workDir}</div>
+                        <button
+                          onClick={() => { setDirMenuOpen(false); openWorkDirInManager() }}
+                          className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[11px] transition-colors hover:bg-muted/50"
+                        >
+                          <ExternalLink className="size-3 shrink-0 text-muted-foreground" />在文件管理器中打开
+                        </button>
+                        <button
+                          onClick={() => { setDirMenuOpen(false); void pickWorkDir() }}
+                          className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[11px] transition-colors hover:bg-muted/50"
+                        >
+                          <FolderOpen className="size-3 shrink-0 text-muted-foreground" />更换工作目录…
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </div>
               </>
             )}
           </div>
@@ -574,7 +614,17 @@ export default function ChatPage({ kbId, notify, pendingQuestion, onConsumePendi
               <ConversationEmptyState
                 title={isWorkMode ? '描述你的需求，让 AI 在工作目录中动手' : '向知识库提问，或直接开始聊天'}
                 description={isWorkMode
-                  ? `工作目录：${workDir}。AI 可以浏览、读取、修改和生成目录内的文件，并结合所选知识库一起工作。`
+                  ? (
+                    <>
+                      工作目录：
+                      <button
+                        onClick={() => void api.app.openPath(workDir).then((r) => { if (!r.ok) notify(errorMessage(r.error), 'err') }).catch((error) => notify(errorMessage(error), 'err'))}
+                        className="break-all text-left text-primary underline decoration-primary/40 underline-offset-2 transition-colors hover:decoration-primary"
+                        title="点击在文件管理器中打开"
+                      >{workDir}</button>
+                      。AI 可以浏览、读取、修改和生成目录内的文件，并结合所选知识库一起工作。
+                    </>
+                  )
                   : `当前模型：${activeModel?.name ?? '未配置'}；检索范围：${activeKbs.length ? activeKbs.map((k) => k.name).join('、') : '未选择知识库'}。选择工作目录后即可切换为工作模式。`}
                 footer={
                   <div className="mt-2 flex flex-wrap justify-center gap-1.5">

@@ -9,6 +9,7 @@ const api = {
   app: {
     dataPath: () => invoke('app:dataPath'),
     openDataDir: () => invoke('app:openDataDir'),
+    openPath: (target: string) => invoke('app:openPath', target),
   },
   window: {
     minimize: () => invoke('window:minimize'),
