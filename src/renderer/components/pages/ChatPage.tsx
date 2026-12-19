@@ -809,8 +809,8 @@ export default function ChatPage({ kbId, notify, pendingQuestion, onConsumePendi
           </div>
         )}
 
-        <div className="surface shrink-0 border-t border-border/60 p-3">
-          <PromptInput onSubmit={(e) => { e.preventDefault(); if (!ime.isComposingNow()) void send() }}>
+        <div className="surface surface-flat shrink-0 border-t border-border/60 p-3">
+          <PromptInput className="surface-flat" onSubmit={(e) => { e.preventDefault(); if (!ime.isComposingNow()) void send() }}>
             <PromptInputBody>
               {(attachments.length > 0 || preparing) && (
                 <div className="mb-1.5 flex flex-wrap items-center gap-1.5 px-2">

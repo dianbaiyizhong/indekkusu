@@ -197,6 +197,11 @@ html {
   box-shadow: none !important;
 }
 
+/* 嵌套在卡片内部的面板（如对话输入框区）：不再叠加卡片底色，避免双层浓度 */
+.surface.surface-flat {
+  background-color: transparent !important;
+}
+
 /* 全应用不再使用任何磨砂/背景模糊（弹窗遮罩、图表浮层等一并关掉） */
 * {
   -webkit-backdrop-filter: none !important;
