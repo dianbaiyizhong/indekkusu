@@ -16,9 +16,11 @@ import { applyOpacity, applyTheme, readOpacity, readTheme, type ThemeChoice } fr
 import { importSkillFromGitHub, importSkillFromPath } from './skill-package'
 import { buildKbSkillPackage, previewKbSkill } from './kb-skill'
 import * as github from './github'
+import * as gitImport from './git-import'
+import * as gitPlatform from './git-platform'
 import * as s3 from './s3'
 import type { AppAnalysis, AppAnalyzePayload, AskPayload, ConversationConfig, DocumentInfo, InstalledApp, IpcResult, KnowledgeBase, ModelConfig, S3Config, S3ObjectInfo, TermCategory, TermDictionary, TermEntry, TermImportResult, TermScanResult } from '../shared/types'
-import { parseGithubMetas } from '../shared/types'
+import { parseGithubMetas, parseGitMetas } from '../shared/types'
 import { fetchModelList } from './llm'
 import { ATTACHMENT_FILTERS, MAX_ATTACHMENTS, prepareAttachments } from './attachments'
 import { findIgnored, parseIgnoreRules } from './ignore-rules'
@@ -69,7 +71,8 @@ function estimatePullBytes(item: unknown): number {
  * 供「选择文件」「拖拽文件」「遍历目录」「工程文档目录」四种入口复用。
  * 类型判定统一走 isIndexableFile()/detectDocType()，只收录 Markdown 与 Word 文档。
  */
-async function importPaths(kbId: string, filePaths: string[], baseDir?: string): Promise<DocumentInfo[]> {
+async function importPaths(kbId: string, filePaths: string[], baseDir?: string, namePrefix?: string): Promise<DocumentInfo[]> {
+  const prefix = namePrefix?.trim() ? `${namePrefix.trim().replace(/\/+$/, '')}/` : ''
   const pending: Array<{ name: string; relPath: string; type: string; size: number; chunks: string[] }> = []
   // 相对路径基准：显式 baseDir 优先，否则取所有文件的公共父目录（单文件即其所在目录）
   let relBase = baseDir
@@ -99,7 +102,7 @@ async function importPaths(kbId: string, filePaths: string[], baseDir?: string):
       const text = await parseDocument(filePath, type)
       const chunks = splitByType(text, type)
       if (chunks.length === 0) continue
-      pending.push({ name: path.basename(filePath), relPath: relOf(filePath), type, size: fs.statSync(filePath).size, chunks })
+      pending.push({ name: `${prefix}${path.basename(filePath)}`, relPath: relOf(filePath), type, size: fs.statSync(filePath).size, chunks })
     } catch {
       // 单个文件失败不影响整批（如编码问题、权限问题）
       continue
@@ -708,6 +711,124 @@ export function registerIpc(): void {
         return ok({ total: 0, imported: 0, skipped: 0, mode: 'empty' })
       }
       return fail(error)
+    }
+  })
+
+  /* ------------------------------ 通用 Git 仓库导入 ------------------------------ */
+  ipcMain.handle('git:credentials:get', () => {
+    try {
+      const c = gitImport.loadCredentials()
+      return ok({ username: c?.username ?? '', saved: !!c && !!c.password })
+    } catch (error) { return fail(error) }
+  })
+  ipcMain.handle('git:credentials:set', (_e, username: string, password: string) => {
+    try { return ok(gitImport.saveCredentials(username, password)) } catch (error) { return fail(error) }
+  })
+  ipcMain.handle('git:credentials:clear', () => {
+    try { gitPlatform.clearPlatformCredentials(); gitImport.clearCredentials(); return ok(true) } catch (error) { return fail(error) }
+  })
+
+  /** 平台凭据保存/读取（含平台与服务器地址，供仓库列表与重新拉取使用） */
+  ipcMain.handle('git:platform:credentials:set', (_e, cred: { username: string; password: string; platform: string; baseUrl: string }) => {
+    try { return ok(gitPlatform.savePlatformCredentials(cred as gitPlatform.PlatformCredentials)) } catch (error) { return fail(error) }
+  })
+  ipcMain.handle('git:platform:credentials:get', () => {
+    try {
+      const c = gitPlatform.loadPlatformCredentials()
+      return ok({ username: c?.username ?? '', saved: !!c, platform: c?.platform ?? 'auto', baseUrl: c?.baseUrl ?? '' })
+    } catch (error) { return fail(error) }
+  })
+
+  /**
+   * 调平台 REST API 列出账号可见仓库（像 GitHub 面板一样勾选导入）。
+   * 凭据优先用表单传入；platform=auto 时按域名映射或自建 API 探测。
+   */
+  ipcMain.handle('git:listRepos', async (
+    _e,
+    payload: { platform?: string; baseUrl?: string; username?: string; password?: string; useSaved?: boolean },
+  ) => {
+    try {
+      const saved = gitPlatform.loadPlatformCredentials()
+      const cred = (payload.username && payload.password)
+        ? { username: payload.username, password: payload.password, platform: (payload.platform ?? 'auto') as never, baseUrl: payload.baseUrl ?? '' }
+        : (payload.useSaved && saved)
+          ? { username: saved.username, password: saved.password, platform: (payload.platform ?? saved.platform ?? 'auto') as never, baseUrl: payload.baseUrl ?? saved.baseUrl ?? '' }
+          : null
+      if (!cred) throw new Error('请输入用户名和密码/令牌（或勾选使用已保存凭据）')
+      return ok(await gitPlatform.listRepos(cred as Parameters<typeof gitPlatform.listRepos>[0]))
+    } catch (error) { return fail(error) }
+  })
+
+  /** 只解析仓库地址并试连（不导入），供 UI 预检 */
+  ipcMain.handle('git:probe', async (_e, url: string, username: string, password: string, branch: string) => {
+    let handle: { dir: string; cleanup: () => void } | null = null
+    try {
+      const info = gitImport.parseRepoUrl(url)
+      handle = await gitImport.cloneRepo({
+        url, host: info.host,
+        credentials: info.ssh ? null : (username && password ? { username, password } : null),
+        branch,
+      })
+      return ok({ host: info.host, fullName: info.fullName, name: info.name, branch: branch.trim() || '默认分支' })
+    } catch (error) {
+      return fail(error)
+    } finally {
+      handle?.cleanup()
+    }
+  })
+
+  /**
+   * 从任意 Git 仓库浅克隆并导入文档到知识库。
+   * 复用 importPaths 的过滤/分块/去重/建索引逻辑；凭据优先用表单传入，其次用已保存的。
+   */
+  ipcMain.handle('git:import', async (
+    event,
+    payload: { kbId: string; url: string; username?: string; password?: string; branch?: string; namePrefix?: string; useSaved?: boolean },
+  ) => {
+    const { kbId, url, branch } = payload
+    let handle: { dir: string; cleanup: () => void } | null = null
+    const emit = (stage: string, detail: string): void => {
+      try { event.sender.send('git:progress', { stage, detail }) } catch { /* 窗口已关 */ }
+    }
+    try {
+      const info = gitImport.parseRepoUrl(url)
+      // 凭据来源：显式传入 > 已保存；SSH 不需要账号密码
+      const saved = gitImport.loadCredentials()
+      const credentials = info.ssh
+        ? null
+        : (payload.username && payload.password)
+          ? { username: payload.username, password: payload.password }
+          : (payload.useSaved && saved ? saved : null)
+
+      emit('clone', '正在克隆仓库…')
+      handle = await gitImport.cloneRepo({ url, host: info.host, credentials, branch, onProgress: (s, d) => emit(s, d) })
+
+      emit('scan', '正在扫描文件…')
+      const files = gitImport.listClonedFiles(handle.dir)
+      // 文档名带仓库前缀，避免多仓库同名文件（README.md）互相覆盖
+      const prefix = payload.namePrefix?.trim() || info.name
+      const imported = await importPaths(kbId, files, handle.dir, prefix)
+
+      // 同步来源元数据：多仓库合并建库时合并进 { repos: [...] }（与 GitHub 导入一致），不互相覆盖
+      try {
+        const kb = db.getKnowledgeBase(kbId)
+        if (kb && (kb.sourceType === 'git' || !kb.sourceType)) {
+          const meta = { url: info.url, host: info.host, fullName: info.fullName, branch: branch?.trim() || 'default' }
+          const metas = parseGitMetas(kb.sourceMeta).filter((m) => m.url !== meta.url)
+          metas.push(meta)
+          const merged = metas.length === 1 ? metas[0] : { repos: metas }
+          // sourcePath 保留首次导入的仓库地址，多仓库时不被后续覆盖
+          const sourcePath = kb.sourceType === 'git' && kb.sourcePath?.trim() ? kb.sourcePath : info.url
+          db.updateKnowledgeBaseSource(kbId, 'git', sourcePath, JSON.stringify(merged))
+        }
+      } catch { /* 元数据同步失败不影响导入 */ }
+
+      emit('done', `完成，导入 ${imported.length} 个文件`)
+      return ok({ total: files.length, imported: imported.length, host: info.host, fullName: info.fullName })
+    } catch (error) {
+      return fail(error)
+    } finally {
+      handle?.cleanup()
     }
   })
 

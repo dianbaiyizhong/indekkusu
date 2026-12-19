@@ -14,8 +14,8 @@ export interface ModelConfig {
   createdAt: string
 }
 
-/** 知识库来源类型：手动上传 / 本地文档目录 / 代码工程目录 / GitHub 仓库 / S3 兼容对象存储 */
-export type KnowledgeSourceType = 'manual' | 'local-docs' | 'code' | 'github' | 's3'
+/** 知识库来源类型：手动上传 / 本地文档目录 / 代码工程目录 / GitHub 仓库 / 通用 Git 仓库 / S3 兼容对象存储 */
+export type KnowledgeSourceType = 'manual' | 'local-docs' | 'code' | 'github' | 'git' | 's3'
 
 /**
  * S3 源连接配置：兼容 AWS S3 / MinIO / 阿里云 OSS / 腾讯云 COS 等。
@@ -91,6 +91,66 @@ export function parseGithubMetas(sourceMeta: string): GithubSourceMeta[] {
     const obj = raw as { repos?: GithubSourceMeta[] } & Partial<GithubSourceMeta>
     if (Array.isArray(obj.repos) && obj.repos.length > 0) return obj.repos
     if (obj.owner && obj.repo) return [obj as GithubSourceMeta]
+  } catch { /* 非法 JSON 走空数组 */ }
+  return []
+}
+
+/** 平台仓库列表项（git:listRepos 返回，归一化各平台 API 差异） */
+export interface GitPlatformRepo {
+  name: string
+  fullName: string
+  cloneUrl: string
+  private: boolean
+  description: string
+  defaultBranch: string
+  updatedAt: string
+}
+
+/** 通用 Git 导入的仓库选择（向导 picker 模式回传给外层）：账号 + 勾选的仓库集合 */
+export interface GitRepoSelection {
+  /** 平台：auto 表示按服务器地址自动探测 */
+  platform: string
+  /** 自建/Gitea 的服务器地址（知名平台留空） */
+  baseUrl: string
+  username: string
+  password: string
+  useSaved?: boolean
+  /** 勾选的仓库 */
+  repos: GitPlatformRepo[]
+}
+
+/** 通用 Git 仓库来源的元数据（序列化存 source_meta） */
+export interface GitSourceMeta {
+  url: string
+  host: string
+  fullName: string
+  branch: string
+  /** 实际命中的平台（自动探测后写入） */
+  platform?: string
+  /** 服务器地址（自建/Gitea） */
+  baseUrl?: string
+}
+
+/** 解析通用 Git 来源元数据；非法 JSON 返回 null */
+export function parseGitMeta(sourceMeta: string): GitSourceMeta | null {
+  try {
+    const obj = JSON.parse(sourceMeta || '{}') as Partial<GitSourceMeta>
+    if (obj && typeof obj.url === 'string' && obj.url) return obj as GitSourceMeta
+  } catch { /* 非法 JSON */ }
+  return null
+}
+
+/**
+ * 解析通用 Git 来源元数据数组（与 parseGithubMetas 对称）：
+ * 单仓库为单个对象；多仓库合并建库时存为 { repos: [...] }。
+ */
+export function parseGitMetas(sourceMeta: string): GitSourceMeta[] {
+  try {
+    const raw = JSON.parse(sourceMeta || '{}') as unknown
+    if (Array.isArray(raw)) return raw as GitSourceMeta[]
+    const obj = raw as { repos?: GitSourceMeta[] } & Partial<GitSourceMeta>
+    if (Array.isArray(obj.repos) && obj.repos.length > 0) return obj.repos
+    if (obj && typeof obj.url === 'string' && obj.url) return [obj as GitSourceMeta]
   } catch { /* 非法 JSON 走空数组 */ }
   return []
 }

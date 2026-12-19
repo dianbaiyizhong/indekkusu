@@ -1,7 +1,7 @@
 /** 新建知识库分步向导：选择来源 → 配置信息 → 导入内容（有明确顺序，避免一次性堆决策） */
 import { useEffect, useState } from 'react'
 import {
-  X, ArrowLeft, ArrowRight, Check, UploadCloud, FolderOpen, Code2, GitBranch, Cloud,
+  X, ArrowLeft, ArrowRight, Check, UploadCloud, FolderOpen, Code2, GitBranch, GitFork, Cloud,
   Loader2, Sparkles, CheckCircle2, Info,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
@@ -10,8 +10,9 @@ import { Input } from '@/renderer/components/ui/input'
 import { Textarea } from '@/renderer/components/ui/textarea'
 import { Label } from '@/renderer/components/ui/label'
 import { api, errorMessage, unwrap, type GithubImportProgress, type GithubRepo, type S3ImportProgress } from '../../api'
-import type { KnowledgeSourceType } from '@/shared/types'
+import type { GitRepoSelection, KnowledgeSourceType } from '@/shared/types'
 import GitHubPanel from './GitHubPanel'
+import GitImportPanel from './GitImportPanel'
 import S3Panel from './S3Panel'
 
 export const SOURCE_OPTIONS: {
@@ -43,6 +44,11 @@ export const SOURCE_OPTIONS: {
     formats: '设备码登录 或 个人访问令牌',
   },
   {
+    value: 'git', label: '通用 Git 仓库', desc: '账号密码 / 令牌导入', icon: GitFork,
+    detail: '用 git 浅克隆任意平台仓库（GitHub / GitLab / Gitee / Gitea / Bitbucket / 自建），账号密码或访问令牌鉴权，支持私人仓库。',
+    formats: 'HTTPS 账号密码 / 令牌，SSH 本机密钥',
+  },
+  {
     value: 's3', label: 'S3 对象存储', desc: '按目录拉取', icon: Cloud,
     detail: '配置 S3 兼容存储（AWS / MinIO / OSS / COS），按目录前缀拉取 Markdown / Word 与源码文件。',
     formats: 'Endpoint / Bucket / AK / SK',
@@ -50,7 +56,7 @@ export const SOURCE_OPTIONS: {
 ]
 
 export const SOURCE_LABEL: Record<KnowledgeSourceType, string> = {
-  manual: '手动上传', 'local-docs': '本地文档目录', code: '工程文档', github: 'GitHub 仓库', s3: 'S3 对象存储',
+  manual: '手动上传', 'local-docs': '本地文档目录', code: '工程文档', github: 'GitHub 仓库', git: '通用 Git 仓库', s3: 'S3 对象存储',
 }
 
 const STEPS = ['选择来源', '配置信息', '导入内容'] as const
@@ -89,6 +95,8 @@ export default function CreateKnowledgeWizard({ onClose, onCreated, notify }: Pr
   /** S3 源选择：桶 + 前缀 + 勾选对象（空=整目录）+ 配置快照；导入在 finish 里完成 */
   type S3Selection = { bucket: string; prefix: string; keys: string[]; config: import('@/shared/types').S3Config }
   const [s3Sel, setS3Sel] = useState<S3Selection | null>(null)
+  /** 通用 Git 源选择：仓库地址 + 凭据 + 分支；导入在 finish 里完成 */
+  const [gitSel, setGitSel] = useState<GitRepoSelection | null>(null)
   /** S3 导入实时进度 */
   const [s3Progress, setS3Progress] = useState<S3ImportProgress | null>(null)
 
@@ -106,7 +114,9 @@ export default function CreateKnowledgeWizard({ onClose, onCreated, notify }: Pr
     ? repos.length > 0 && !!name.trim()
     : source === 's3'
       ? !!name.trim() && !!s3Sel
-      : !!name.trim() && (source === 'manual' || !!dirPath))
+      : source === 'git'
+        ? !!name.trim() && !!gitSel
+        : !!name.trim() && (source === 'manual' || !!dirPath))
   const canNext = step === 1 ? !!source : configReady
 
   async function pickDir() {
@@ -171,6 +181,42 @@ export default function CreateKnowledgeWizard({ onClose, onCreated, notify }: Pr
             ? `已创建知识库「${name.trim()}」，${repos.length} 个仓库共导入 ${imported} 个文件`
             : `已创建并导入 ${imported} 个文件`, 'ok')
         }
+        return
+      }
+
+      // 通用 Git：先建库，再逐仓浅克隆导入（文档名带仓库名前缀），最后把仓库清单写进 sourceMeta
+      if (source === 'git') {
+        if (!gitSel) throw new Error('请先配置 Git 仓库并勾选要导入的仓库')
+        let kbId = createdKbId
+        if (!kbId) {
+          const host = (() => { try { return new URL(gitSel.repos[0]?.cloneUrl || gitSel.baseUrl).hostname } catch { return '' } })()
+          const meta = JSON.stringify({
+            url: gitSel.repos[0]?.cloneUrl ?? gitSel.baseUrl,
+            host,
+            fullName: gitSel.repos.map((r) => r.fullName).join(', '),
+            branch: 'default',
+            platform: gitSel.platform,
+            baseUrl: gitSel.baseUrl,
+          })
+          const kb = unwrap(await api.kb.create(name.trim(), description.trim(), 'git', '', meta))
+          kbId = kb.id
+          setCreatedKbId(kb.id)
+        }
+        let total = 0
+        let imported = 0
+        for (let i = 0; i < gitSel.repos.length; i++) {
+          const repo = gitSel.repos[i]
+          const r = unwrap(await api.git.importRepo({
+            kbId, url: repo.cloneUrl, username: gitSel.username, password: gitSel.password,
+            useSaved: gitSel.useSaved,
+            // 与 GitHub 一致：文档名带「仓库名/」前缀，区分不同仓库的同名文件
+            namePrefix: repo.name,
+          }))
+          total += r.total
+          imported += r.imported
+        }
+        setDone({ kbId, imported, total })
+        notify(`已创建知识库「${name.trim()}」，从 ${gitSel.repos.length} 个仓库导入 ${imported} 个文件`, imported ? 'ok' : 'err')
         return
       }
 
@@ -403,6 +449,15 @@ export default function CreateKnowledgeWizard({ onClose, onCreated, notify }: Pr
                     </div>
                   )}
 
+                  {source === 'git' && (
+                    <div className="rounded-lg border border-border/60 bg-background/40 p-3.5">
+                      <div className="mb-2.5 text-[11px] font-medium">
+                        配置 Git 平台与账号，勾选要导入的仓库 <span className="text-destructive">*</span>
+                      </div>
+                      <GitImportPanel mode="picker" onSelectionChange={setGitSel} notify={notify} />
+                    </div>
+                  )}
+
                   {source === 's3' && (
                     <div className="rounded-lg border border-border/60 bg-background/40 p-3.5">
                       <div className="mb-2.5 text-[11px] font-medium">
@@ -436,6 +491,16 @@ export default function CreateKnowledgeWizard({ onClose, onCreated, notify }: Pr
                       : repos[0].fullName}
                   />
                 )}
+                {source === 'git' && gitSel && (
+                  <>
+                    <SummaryRow label="Git 平台" value={gitSel.platform === 'auto' ? '自动检测' : gitSel.platform} mono />
+                    <SummaryRow label="仓库" value={gitSel.repos.length === 1 ? gitSel.repos[0].fullName : `已勾选 ${gitSel.repos.length} 个仓库`} mono />
+                    {gitSel.repos.length > 1 && (
+                      <SummaryRow label="清单" value={gitSel.repos.map((r) => r.fullName).join('、').slice(0, 120)} mono />
+                    )}
+                    <SummaryRow label="鉴权" value={gitSel.useSaved ? '已保存的凭据' : (gitSel.username ? `账号 ${gitSel.username}` : '未填写凭据')} />
+                  </>
+                )}
                 {source === 's3' && s3Sel && (
                   <>
                     <SummaryRow label="S3 桶" value={s3Sel.bucket} mono />
@@ -452,10 +517,14 @@ export default function CreateKnowledgeWizard({ onClose, onCreated, notify }: Pr
                   <li>1. 创建知识库记录并保存来源配置</li>
                   <li>2. {source === 'manual'
                     ? '跳过自动导入，创建后由你手动拖拽 / 选择文件'
-                      : source === 'github'
-                        ? repos.length > 1
-                          ? `创建 1 个知识库，依次整包拉取 ${repos.length} 个仓库的源码与文档合并入库（文档名带仓库名前缀）`
-                          : '通过 GitHub API 拉取仓库内可识别的文本文件'
+                        : source === 'github'
+                          ? repos.length > 1
+                            ? `创建 1 个知识库，依次整包拉取 ${repos.length} 个仓库的源码与文档合并入库（文档名带仓库名前缀）`
+                            : '通过 GitHub API 拉取仓库内可识别的文本文件'
+                        : source === 'git'
+                          ? gitSel && gitSel.repos.length > 1
+                            ? `创建 1 个知识库，用 git 依次浅克隆 ${gitSel.repos.length} 个仓库的最新快照合并入库（文档名带仓库名前缀）`
+                            : `用 git 浅克隆 ${gitSel?.repos[0]?.fullName || ''} 的最新快照，导入可识别文件`
                         : source === 's3'
                           ? `从 S3 桶 ${s3Sel?.bucket || ''} 的「${s3Sel?.prefix || '/'}」目录拉取可识别文件`
                           : '递归遍历所选目录并读取全部可识别文件'}</li>

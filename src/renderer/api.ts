@@ -35,10 +35,11 @@ import type {
   TermImportResult,
   TermScanResult,
   UsageResult,
+  GitPlatformRepo,
 } from '@/shared/types'
 
-/** 从 shared 透传的 S3 类型，供组件从 api 统一导入 */
-export type { S3Config, S3ConfigView, S3ImportProgress, S3ImportResult, S3ObjectInfo } from '@/shared/types'
+/** 从 shared 透传的 S3 / Git 类型，供组件从 api 统一导入 */
+export type { S3Config, S3ConfigView, S3ImportProgress, S3ImportResult, S3ObjectInfo, GitRepoSelection, GitPlatformRepo } from '@/shared/types'
 
 type Unwrap<T> = T extends IpcResult<infer U> ? U : T
 
@@ -165,6 +166,20 @@ interface ElectronApi {
       Promise<IpcResult<{ total: number; imported: number; skipped: number; mode: 'files' | 'archive' | 'api' | 'empty' }>>
     /** 导入进度事件（下载归档 / 解压 / 解析分块 / 入库）；返回取消订阅函数 */
     onImportProgress: (cb: (data: GithubImportProgress) => void) => () => void
+  }
+  git: {
+    credentialsGet: () => Promise<IpcResult<{ username: string; saved: boolean }>>
+    credentialsSet: (username: string, password: string) => Promise<IpcResult<{ encrypted: boolean }>>
+    credentialsClear: () => Promise<IpcResult<boolean>>
+    platformCredentialsSet: (cred: { username: string; password: string; platform: string; baseUrl: string }) => Promise<IpcResult<{ encrypted: boolean }>>
+    platformCredentialsGet: () => Promise<IpcResult<{ username: string; saved: boolean; platform: string; baseUrl: string }>>
+    listRepos: (payload: { platform?: string; baseUrl?: string; username?: string; password?: string; useSaved?: boolean }) =>
+      Promise<IpcResult<{ platform: string; repos: GitPlatformRepo[] }>>
+    probe: (url: string, username: string, password: string, branch: string) =>
+      Promise<IpcResult<{ host: string; fullName: string; name: string; branch: string }>>
+    importRepo: (payload: { kbId: string; url: string; username?: string; password?: string; branch?: string; namePrefix?: string; useSaved?: boolean }) =>
+      Promise<IpcResult<{ total: number; imported: number; host: string; fullName: string }>>
+    onImportProgress: (cb: (data: { stage: string; detail: string }) => void) => () => void
   }
   s3: {
     configGet: () => Promise<IpcResult<S3ConfigView>>

@@ -80,6 +80,25 @@ const api = {
       return () => ipcRenderer.removeListener('github:progress', listener)
     },
   },
+  git: {
+    credentialsGet: () => invoke('git:credentials:get'),
+    credentialsSet: (username: string, password: string) => invoke('git:credentials:set', username, password),
+    credentialsClear: () => invoke('git:credentials:clear'),
+    platformCredentialsSet: (cred: { username: string; password: string; platform: string; baseUrl: string }) =>
+      invoke('git:platform:credentials:set', cred),
+    platformCredentialsGet: () => invoke('git:platform:credentials:get'),
+    listRepos: (payload: { platform?: string; baseUrl?: string; username?: string; password?: string; useSaved?: boolean }) =>
+      invoke('git:listRepos', payload),
+    probe: (url: string, username: string, password: string, branch: string) =>
+      invoke('git:probe', url, username, password, branch),
+    importRepo: (payload: { kbId: string; url: string; username?: string; password?: string; branch?: string; namePrefix?: string; useSaved?: boolean }) =>
+      invoke('git:import', payload),
+    onImportProgress: (callback: (data: unknown) => void) => {
+      const listener = (_e: Electron.IpcRendererEvent, data: unknown) => callback(data)
+      ipcRenderer.on('git:progress', listener)
+      return () => ipcRenderer.removeListener('git:progress', listener)
+    },
+  },
   s3: {
     configGet: () => invoke('s3:config:get'),
     configSet: (config: unknown) => invoke('s3:config:set', config),

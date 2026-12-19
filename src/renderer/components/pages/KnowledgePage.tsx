@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from 'react'
 import {
   Plus, LibraryBig, FileText, UploadCloud, Trash2, FileType2, Database, Loader2,
-  FolderOpen, MousePointerClick, Sparkles, GitBranch, Cloud, Check, ListFilter, Save, EyeOff,
+  FolderOpen, MousePointerClick, Sparkles, GitBranch, GitFork, Cloud, Check, ListFilter, Save, EyeOff,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Button } from '@/renderer/components/ui/button'
@@ -12,10 +12,11 @@ import { Switch } from '@/renderer/components/ui/switch'
 import { Card, CardContent } from '@/renderer/components/ui/card'
 import { api, errorMessage, unwrap } from '../../api'
 import type { DocumentInfo, KnowledgeBase, KnowledgeSourceType, SearchIndexStatus } from '@/shared/types'
-import { parseGithubMetas, parseS3Meta } from '@/shared/types'
+import { parseGithubMetas, parseGitMetas, parseS3Meta } from '@/shared/types'
 import { IndexStatusBar } from '@/renderer/components/search/SearchLab'
 import SearchLab from '@/renderer/components/search/SearchLab'
 import GitHubPanel from './GitHubPanel'
+import GitImportPanel from './GitImportPanel'
 import S3Panel from './S3Panel'
 import CreateKnowledgeWizard, { SOURCE_OPTIONS, SOURCE_LABEL } from './CreateKnowledgeWizard'
 
@@ -37,6 +38,7 @@ const SOURCE_HINT: Record<KnowledgeSourceType, string> = {
   'local-docs': '自动遍历目录下的 Markdown / Word 与源码、配置文件，忽略依赖与构建目录',
   code: '按代码工程收录：Markdown / Word 与源码、配置都进检索',
   github: '整包拉取仓库中的 Markdown / Word 与源码文件，令牌仅存本机',
+  git: '用 git 浅克隆任意平台仓库，账号密码 / 令牌鉴权，凭据加密存本机',
   s3: '配置 S3 兼容存储后按目录前缀拉取文档，密钥仅存本机',
 }
 
@@ -271,9 +273,12 @@ export default function KnowledgePage({ kbId, onSelectKb, notify, onAskQuestion 
 
   const active = bases.find((b) => b.id === kbId)
   const isGithub = active?.sourceType === 'github'
+  const isGit = active?.sourceType === 'git'
   const isS3 = active?.sourceType === 's3'
   const SourceIcon = active ? sourceIcon(active.sourceType) : Database
   const repoName = active && isGithub ? githubRepoName(active) : ''
+  const gitMetas = active && isGit ? parseGitMetas(active.sourceMeta || '') : []
+  const gitMetaName = gitMetas.map((m) => m.fullName).join(', ')
   const s3Meta = active && isS3 ? parseS3Meta(active.sourceMeta || '') : null
 
   /* 文档列表分页：切换知识库时回到第 1 页并清空过滤 */
@@ -305,8 +310,10 @@ export default function KnowledgePage({ kbId, onSelectKb, notify, onAskQuestion 
 
   const guideText = isGithub
     ? '登录 GitHub 后，在下方选择一个仓库即可导入其代码与文档。'
-    : isS3
-      ? '在下方「从 S3 导入」中配置连接并列出目录，即可拉取文档并自动建索引。'
+    : isGit
+      ? '在下方「从 Git 仓库导入」中填写地址与凭据，即可拉取文档并自动建索引。'
+      : isS3
+        ? '在下方「从 S3 导入」中配置连接并列出目录，即可拉取文档并自动建索引。'
       : active?.sourceType === 'manual'
         ? '拖拽文件、文件夹到此处，或点击「选择文件」开始导入。'
         : '点击「导入文件夹」选择一个本地目录，系统会递归遍历并导入可识别文件。'
@@ -493,12 +500,12 @@ export default function KnowledgePage({ kbId, onSelectKb, notify, onAskQuestion 
                 <div className="min-w-0 flex-1">
                   <div className="text-[11px] font-medium">数据来源 · {SOURCE_LABEL[active.sourceType]}</div>
                   <div className="mt-0.5 truncate text-[10px] text-muted-foreground">
-                    {isGithub && repoName ? `仓库 ${repoName} · ` : ''}{isS3 && s3Meta ? `桶 ${s3Meta.bucket}${s3Meta.prefix ? `/${s3Meta.prefix}` : ''} · ` : ''}{SOURCE_HINT[active.sourceType]}
+                    {isGithub && repoName ? `仓库 ${repoName} · ` : ''}{isGit && gitMetaName ? `仓库 ${gitMetaName} · ` : ''}{isS3 && s3Meta ? `桶 ${s3Meta.bucket}${s3Meta.prefix ? `/${s3Meta.prefix}` : ''} · ` : ''}{SOURCE_HINT[active.sourceType]}
                   </div>
                 </div>
-                {(active.sourcePath || repoName || (isS3 && s3Meta)) && (
+                {(active.sourcePath || repoName || (isGit && gitMetaName) || (isS3 && s3Meta)) && (
                   <Badge variant="outline" className="max-w-[220px] shrink-0 truncate font-mono text-[10px]">
-                    {isGithub ? repoName : isS3 && s3Meta ? `${s3Meta.bucket}/${s3Meta.prefix || ''}` : active.sourcePath}
+                    {isGithub ? repoName : isGit && gitMetaName ? gitMetaName : isS3 && s3Meta ? `${s3Meta.bucket}/${s3Meta.prefix || ''}` : active.sourcePath}
                   </Badge>
                 )}
               </div>
@@ -585,7 +592,7 @@ export default function KnowledgePage({ kbId, onSelectKb, notify, onAskQuestion 
                       <div className="mt-3 text-xs font-medium">还没有任何文档</div>
                       <p className="mt-1 max-w-[380px] text-[11px] leading-relaxed text-muted-foreground">{guideText}</p>
                       <div className="mt-4 flex items-center gap-2">
-                        {!isGithub && !isS3 && (
+                        {!isGithub && !isGit && !isS3 && (
                           <>
                             <Button size="sm" className="text-[11px]" onClick={() => void upload()} disabled={busy}>
                               <UploadCloud className="size-3.5" />选择文件
@@ -597,6 +604,9 @@ export default function KnowledgePage({ kbId, onSelectKb, notify, onAskQuestion 
                         )}
                         {isGithub && (
                           <span className="text-[11px] text-muted-foreground">请在下方「从 GitHub 导入」中登录并选择仓库</span>
+                        )}
+                        {isGit && (
+                          <span className="text-[11px] text-muted-foreground">请在下方「从 Git 仓库导入」中填写地址与凭据</span>
                         )}
                         {isS3 && (
                           <span className="text-[11px] text-muted-foreground">请在下方「从 S3 导入」中配置连接并列出目录</span>
@@ -783,6 +793,32 @@ export default function KnowledgePage({ kbId, onSelectKb, notify, onAskQuestion 
                   </Card>
                   <div className="mt-2 flex items-center gap-1.5 text-[10px] text-muted-foreground">
                     <GitBranch className="size-3" />导入由 GitHub REST API 完成，令牌仅存本机。
+                  </div>
+                </div>
+              )}
+
+              {/* 第 3 层：通用 Git 来源的继续导入入口 */}
+              {isGit && kbId && (
+                <div className="mt-4">
+                  <div className="mb-2 flex items-center gap-1.5 text-xs font-medium">
+                    <GitFork className="size-3.5 text-primary" />从 Git 仓库导入
+                    <span className="text-[10px] font-normal text-muted-foreground">可继续添加仓库或分支的内容</span>
+                  </div>
+                  <Card className="border-border/70 bg-card/40">
+                    <CardContent className="p-4">
+                      <GitImportPanel
+                        kbId={kbId}
+                        mode="panel"
+                        onImported={(stat) => {
+                          void loadDocs().then(() => void loadBases())
+                          if (stat) notify(`已导入 ${stat.imported} / ${stat.total} 个文件`, stat.imported ? 'ok' : 'err')
+                        }}
+                        notify={notify}
+                      />
+                    </CardContent>
+                  </Card>
+                  <div className="mt-2 flex items-center gap-1.5 text-[10px] text-muted-foreground">
+                    <GitFork className="size-3" />{gitMetaName ? `当前来源：${gitMetaName}` : '通过 git 浅克隆导入，凭据加密存本机。'}
                   </div>
                 </div>
               )}

@@ -15,7 +15,7 @@ import type {
   KnowledgeBase, KnowledgeSourceType, TermCategory, TermDictionaryFile, TermEntry,
   TermGraph, TermGraphLink, TermGraphNode, TermImportResult, TermOccurrence, TermScanResult,
 } from '../shared/types'
-import { parseGithubMetas } from '../shared/types'
+import { parseGithubMetas, parseGitMetas } from '../shared/types'
 
 function inferCategory(word: string): TermCategory {
   const known = techCategory(word)
@@ -30,7 +30,7 @@ function inferCategory(word: string): TermCategory {
   return 'other'
 }
 
-/** 文档出处路径：本地目录拼相对文件名，GitHub 拼 blob 链接，手动上传退化为文档名 */
+/** 文档出处路径：本地目录拼相对文件名，GitHub / Git 仓库拼 blob 链接，手动上传退化为文档名 */
 export function documentPath(kb: KnowledgeBase, documentName: string): string {
   if (kb.sourceType === 'github') {
     const metas = parseGithubMetas(kb.sourceMeta)
@@ -47,6 +47,30 @@ export function documentPath(kb: KnowledgeBase, documentName: string): string {
     if (metas.length > 0) {
       const m = metas[0]
       return `https://github.com/${m.owner}/${m.repo}/blob/${m.branch}/${documentName}`
+    }
+    return `${kb.name}/${documentName}`
+  }
+  if (kb.sourceType === 'git') {
+    const metas = parseGitMetas(kb.sourceMeta)
+    const webBase = (m: { url: string }) => m.url.replace(/\.git$/, '').replace(/\/+$/, '')
+    const branchOf = (m: { branch?: string }) => (m.branch && m.branch !== 'default' ? m.branch : 'HEAD')
+    // 文档名前缀优先按 fullName（owner/repo）匹配，兼容旧数据；再按仓库名匹配
+    const byFull = metas.find((m) => m.fullName && documentName.startsWith(`${m.fullName}/`))
+    if (byFull) {
+      return `${webBase(byFull)}/blob/${branchOf(byFull)}/${documentName.slice(byFull.fullName.length + 1)}`
+    }
+    const slash = documentName.indexOf('/')
+    if (slash > 0) {
+      const head = documentName.slice(0, slash)
+      const byRepo = metas.find((m) => (m.fullName.split('/').pop() || '') === head)
+      if (byRepo) {
+        return `${webBase(byRepo)}/blob/${branchOf(byRepo)}/${documentName.slice(slash + 1)}`
+      }
+    }
+    // 单仓库（或文档名无前缀）用唯一/第一个仓库元数据
+    if (metas.length > 0) {
+      const m = metas[0]
+      return `${webBase(m)}/blob/${branchOf(m)}/${documentName}`
     }
     return `${kb.name}/${documentName}`
   }
@@ -146,7 +170,7 @@ export async function scanAll(
 
 /**
  * 组装「词 ↔ 文档 ↔ 工程」关系图谱。
- * 节点粒度按来源区分：**GitHub 仓库以工程名为单位作为一个节点**，词条直接连工程
+ * 节点粒度按来源区分：**GitHub / 通用 Git 仓库以工程名为单位作为一个节点**，词条直接连工程
  * （按词聚合出现次数、文档取并集），不把仓库里的每个文件都画成节点；
  * 本地文档目录 / 手动上传等来源仍按文件粒度展开，文档再连到所属工程形成层级。
  *
@@ -161,11 +185,15 @@ export function buildGraph(opts: { kbId?: string } = {}): TermGraph {
   const all = db.listTerms()
   const occ = db.listTermOccurrences().filter((o) => !opts.kbId || o.kbId === opts.kbId)
   const kbs = new Map(db.listKnowledgeBases().map((kb) => [kb.id, kb]))
-  const isGithub = (kbId: string) => kbs.get(kbId)?.sourceType === 'github'
+  // 仓库类来源（GitHub / 通用 Git）按工程级聚合：一个仓库一个节点，不展开文件
+  const isProjectSource = (kbId: string) => {
+    const st = kbs.get(kbId)?.sourceType
+    return st === 'github' || st === 'git'
+  }
 
   /**
    * 先把出处汇总成「词 → 目标」边：
-   * - GitHub 工程：目标 = 工程节点，同一词在仓库内的所有文件聚合为一条边（count 求和、文档取并集）；
+   * - 仓库工程：目标 = 工程节点，同一词在仓库内的所有文件聚合为一条边（count 求和、文档取并集）；
    * - 其它来源：目标 = 文档节点（一个词 × 一个文档一条边）。
    */
   interface OccEdge {
@@ -181,7 +209,7 @@ export function buildGraph(opts: { kbId?: string } = {}): TermGraph {
   }
   const edges = new Map<string, OccEdge>()
   for (const o of occ) {
-    const gh = isGithub(o.kbId)
+    const gh = isProjectSource(o.kbId)
     const target = gh ? `project:${o.kbId}` : `doc:${o.documentId}`
     const key = `${o.termId}|${target}`
     const cur = edges.get(key)
