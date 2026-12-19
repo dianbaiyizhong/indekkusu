@@ -153,7 +153,7 @@ export default function SearchLab({ kbId, kbName, notify, onAsk }: Props) {
     finally { setSearching(false) }
   }
 
-  const control = 'h-8 rounded-lg border border-border/70 bg-background/60 px-2 text-[11px] text-foreground outline-none focus:border-primary/50'
+  const control = 'h-8 rounded-lg border border-border/70 bg-transparent px-2 text-[11px] text-foreground outline-none focus:border-primary/50'
 
   return (
     <div className="flex flex-col gap-3">

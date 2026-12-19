@@ -499,7 +499,7 @@ export default function ApplicationsPage({ notify }: Props) {
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="搜索应用 / 发布者 / 类型"
-                className="h-8 w-full rounded-lg border border-border/70 bg-background/60 pl-8 pr-2 text-[11px] outline-none focus:border-primary/50"
+                className="h-8 w-full rounded-lg border border-border/70 bg-transparent pl-8 pr-2 text-[11px] outline-none focus:border-primary/50"
               />
             </div>
             <div className="flex items-center gap-2">

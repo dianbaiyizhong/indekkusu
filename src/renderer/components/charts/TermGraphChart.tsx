@@ -897,7 +897,7 @@ export function TermGraphChart({ graph, theme, paletteName, layoutType, onPick }
             value={search}
             onChange={(e) => { setSearch(e.target.value); runSearch(e.target.value) }}
             placeholder="查找节点并高亮"
-            className="h-6 min-w-0 flex-1 rounded border border-border/60 bg-background/60 px-1.5 text-[10px] outline-none focus:border-primary/50"
+            className="h-6 min-w-0 flex-1 rounded border border-border/60 bg-transparent px-1.5 text-[10px] outline-none focus:border-primary/50"
           />
           <button onClick={() => { setSearch(''); setMatched(null); clearHighlight() }}
             className="h-6 rounded border border-border/60 px-1.5 text-muted-foreground hover:text-foreground" title="清除高亮">清除</button>
