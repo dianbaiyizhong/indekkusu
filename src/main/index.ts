@@ -38,6 +38,9 @@ function resolveDockIcon(): string | undefined {
 
 function createWindow(icon?: string): void {
   const isMac = process.platform === 'darwin'
+  const isWin = process.platform === 'win32'
+  // macOS / Windows 都用镂空窗口让桌面透出，背景透明度交给渲染层 CSS 遮罩
+  const useTransparent = isMac || isWin
   mainWindow = new BrowserWindow({
     width: 1480,
     height: 920,
@@ -45,10 +48,20 @@ function createWindow(icon?: string): void {
     minHeight: 680,
     frame: false,
     show: false,
-    // macOS 用镂空窗口让桌面透出；Win/Linux 用主题纯色兜底（不支持透明穿透）
-    backgroundColor: isMac ? '#00000000' : (readTheme() === 'light' ? '#ffffff' : '#18181b'),
-    // macOS: transparent 必开，否则桌面无法透出
-    transparent: isMac,
+    backgroundColor: useTransparent ? '#00000000' : (readTheme() === 'light' ? '#ffffff' : '#18181b'),
+    transparent: useTransparent,
+    ...(isWin
+      ? {
+          // Windows 透明窗口护栏（之前踩过的坑）：
+          // 1) 绝不调用 setBackgroundMaterial（任何档位都会把底色改写成不透明色，
+          //    冲掉这里的 '#00000000'——上一轮 Windows 透明失败的根因）；
+          // 2) opacity < 1 强制走 DWM layered 路径，绕过部分 GPU 机器透明窗口变黑
+          //    （Electron issue #40515），0.9999999 视觉上无感知；
+          // 3) hasShadow:false 免掉矩形阴影黑边。
+          opacity: 0.9999999,
+          hasShadow: false,
+        }
+      : {}),
     // Win/Linux 的窗口与任务栏图标；macOS 忽略此选项，改用 app.dock.setIcon
     icon,
     title: 'Indekkusu',
