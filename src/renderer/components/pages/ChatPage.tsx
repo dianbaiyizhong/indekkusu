@@ -701,7 +701,7 @@ export default function ChatPage({ kbId, notify, pendingQuestion, onConsumePendi
                       <span className="block truncate text-[11px] font-medium">{s.name}</span>
                       <span className="block truncate text-[10px] text-muted-foreground">{s.description || '（无描述）'}</span>
                     </span>
-                    {s.source === 'package'
+                    {s.source === 'package' || s.source === 'kb'
                       ? <Package className="size-3 shrink-0 text-primary" />
                       : <Wand2 className="size-3 shrink-0 text-muted-foreground" />}
                   </button>

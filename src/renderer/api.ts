@@ -11,8 +11,10 @@ import type {
   Conversation,
   ConversationConfig,
   DocumentInfo,
+  ExportKbSkillInput,
   IpcResult,
   IndexLoadingStatus,
+  KbSkillPreview,
   KnowledgeBase,
   ModelConfig,
   S3Config,
@@ -113,6 +115,10 @@ interface ElectronApi {
     importPath: (kind: 'dir' | 'zip', overwrite?: boolean) => Promise<IpcResult<Skill | null>>
     importGitHub: (url: string, overwrite?: boolean) => Promise<IpcResult<Skill>>
     reveal: (id: string) => Promise<IpcResult<boolean>>
+    /** 知识库转技能：导出前预览规模 */
+    previewKb: (kbId: string) => Promise<IpcResult<KbSkillPreview>>
+    /** 知识库转技能：导出技能包并注册 */
+    exportKb: (input: ExportKbSkillInput) => Promise<IpcResult<Skill>>
   }
   kb: {
     list: () => Promise<IpcResult<KnowledgeBase[]>>
@@ -125,6 +131,11 @@ interface ElectronApi {
     ) => Promise<IpcResult<KnowledgeBase>>
     remove: (id: string) => Promise<IpcResult<boolean>>
     rename: (id: string, name: string, description: string) => Promise<IpcResult<boolean>>
+    ignoreRules: {
+      get: (id: string) => Promise<IpcResult<string>>
+      preview: (id: string, rules: string) => Promise<IpcResult<Array<{ name: string; relPath: string }>>>
+      set: (id: string, rules: string) => Promise<IpcResult<boolean>>
+    }
   }
   dialog: {
     pickDirectory: (title?: string) => Promise<IpcResult<string>>

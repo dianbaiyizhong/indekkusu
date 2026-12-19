@@ -12,6 +12,7 @@ import { CORE_TECH } from './tech-lexicon'
 import { initSql } from './sql'
 import { installBundledLexicon, loadBundledLexicon } from './bundled-lexicon'
 import { INDEXABLE_DOC_TYPES } from './documents'
+import { isIgnoredByRules, parseIgnoreRules } from './ignore-rules'
 import type { AgentEvent, AppAnalysis, ChatMessage, Conversation, ConversationConfig, DocumentInfo, KnowledgeBase, ModelConfig, Skill, TermCategory, TermDictionary, TermEntry, TermOccurrence } from '../shared/types'
 
 let database: SqlJsDatabase | null = null
@@ -82,12 +83,14 @@ function migrate(): void {
       source_type  TEXT NOT NULL DEFAULT 'manual',
       source_path  TEXT NOT NULL DEFAULT '',
       source_meta  TEXT NOT NULL DEFAULT '',
+      ignore_rules TEXT NOT NULL DEFAULT '',
       created_at   TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS documents (
       id         TEXT PRIMARY KEY,
       kb_id      TEXT NOT NULL,
       name       TEXT NOT NULL,
+      rel_path   TEXT NOT NULL DEFAULT '',
       type       TEXT NOT NULL,
       size       INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL
@@ -166,7 +169,9 @@ function migrate(): void {
       source       TEXT NOT NULL DEFAULT 'manual',
       package_path TEXT NOT NULL DEFAULT '',
       files        TEXT NOT NULL DEFAULT '[]',
-      source_url   TEXT NOT NULL DEFAULT ''
+      source_url   TEXT NOT NULL DEFAULT '',
+      kb_id        TEXT NOT NULL DEFAULT '',
+      kb_doc_count INTEGER NOT NULL DEFAULT 0
     );
   `)
   // 已有数据库平滑迁移：技能补文件包相关列
@@ -175,6 +180,8 @@ function migrate(): void {
   if (!skillCols.has('package_path')) runRaw("ALTER TABLE skills ADD COLUMN package_path TEXT NOT NULL DEFAULT ''")
   if (!skillCols.has('files')) runRaw("ALTER TABLE skills ADD COLUMN files TEXT NOT NULL DEFAULT '[]'")
   if (!skillCols.has('source_url')) runRaw("ALTER TABLE skills ADD COLUMN source_url TEXT NOT NULL DEFAULT ''")
+  if (!skillCols.has('kb_id')) runRaw("ALTER TABLE skills ADD COLUMN kb_id TEXT NOT NULL DEFAULT ''")
+  if (!skillCols.has('kb_doc_count')) runRaw("ALTER TABLE skills ADD COLUMN kb_doc_count INTEGER NOT NULL DEFAULT 0")
   // 已有数据库平滑迁移：给 knowledge_bases 补齐来源相关列
   const kbCols = new Set(
     all("SELECT name FROM pragma_table_info('knowledge_bases')").map((r) => r.name),
@@ -182,6 +189,11 @@ function migrate(): void {
   if (!kbCols.has('source_type')) runRaw("ALTER TABLE knowledge_bases ADD COLUMN source_type TEXT NOT NULL DEFAULT 'manual'")
   if (!kbCols.has('source_path')) runRaw("ALTER TABLE knowledge_bases ADD COLUMN source_path TEXT NOT NULL DEFAULT ''")
   if (!kbCols.has('source_meta')) runRaw("ALTER TABLE knowledge_bases ADD COLUMN source_meta TEXT NOT NULL DEFAULT ''")
+  // 知识库忽略规则（gitignore 风格，逐行文本）
+  if (!kbCols.has('ignore_rules')) runRaw("ALTER TABLE knowledge_bases ADD COLUMN ignore_rules TEXT NOT NULL DEFAULT ''")
+  // 文档相对路径：供忽略规则按路径匹配；历史文档为空，回退用文件名匹配
+  const docCols = new Set(all("SELECT name FROM pragma_table_info('documents')").map((r) => r.name))
+  if (!docCols.has('rel_path')) runRaw("ALTER TABLE documents ADD COLUMN rel_path TEXT NOT NULL DEFAULT ''")
   // 会话配置：模型 / 多知识库 / 工作目录
   const convCols = new Set(
     all("SELECT name FROM pragma_table_info('conversations')").map((r) => r.name),
@@ -423,6 +435,7 @@ export function getKnowledgeBase(id: string): KnowledgeBase | null {
     sourceType: r.source_type ?? 'manual',
     sourcePath: r.source_path ?? '',
     sourceMeta: r.source_meta ?? '',
+    ignoreRules: r.ignore_rules ?? '',
     createdAt: r.created_at,
     docCount: r.doc_count,
   }
@@ -440,6 +453,7 @@ export function listKnowledgeBases(): KnowledgeBase[] {
     sourceType: r.source_type ?? 'manual',
     sourcePath: r.source_path ?? '',
     sourceMeta: r.source_meta ?? '',
+    ignoreRules: r.ignore_rules ?? '',
     createdAt: r.created_at,
     docCount: r.doc_count,
   }))
@@ -493,9 +507,36 @@ export function renameKnowledgeBase(id: string, name: string, description: strin
   run('UPDATE knowledge_bases SET name = ?, description = ? WHERE id = ?', [name, description, id])
 }
 
+/** 读取知识库的忽略规则（逐行文本） */
+export function getIgnoreRules(kbId: string): string {
+  const row = get('SELECT ignore_rules FROM knowledge_bases WHERE id = ?', [kbId])
+  return row?.ignore_rules ?? ''
+}
+
+/** 保存知识库的忽略规则 */
+export function setIgnoreRules(kbId: string, rules: string): void {
+  run('UPDATE knowledge_bases SET ignore_rules = ? WHERE id = ?', [rules, kbId])
+}
+
+/** 返回当前规则会命中的文档（名 + 相对路径 + 分块数），供 UI 预览"哪些文档被忽略" */
+export function getIgnoredDocuments(kbId: string): Array<{ name: string; relPath: string; chunkCount: number }> {
+  const rules = ignoreRulesFor(kbId)
+  if (rules.length === 0) return []
+  const rows = all(`
+    SELECT d.name AS name, d.rel_path AS relPath, COUNT(c.id) AS chunkCount
+    FROM documents d LEFT JOIN chunks c ON c.document_id = d.id
+    WHERE d.kb_id = ? GROUP BY d.id ORDER BY d.name
+  `, [kbId])
+  return rows
+    .filter((r) => isIgnoredByRules(rules, r.relPath, r.name))
+    .map((r) => ({ name: r.name, relPath: r.relPath ?? '', chunkCount: Number(r.chunkCount ?? 0) }))
+}
+
 /* ------------------------------- 文档 / 分块 ------------------------------- */
 
 export function listDocuments(kbId: string): DocumentInfo[] {
+  // 按当前已保存的忽略规则给每份文档打标，供列表展示「已忽略」标记
+  const rules = parseIgnoreRules(getIgnoreRules(kbId))
   return all(`
     SELECT d.*, COUNT(c.id) AS chunk_count
     FROM documents d LEFT JOIN chunks c ON c.document_id = d.id
@@ -504,10 +545,12 @@ export function listDocuments(kbId: string): DocumentInfo[] {
     id: r.id,
     kbId: r.kb_id,
     name: r.name,
+    relPath: r.rel_path ?? '',
     type: r.type,
     size: r.size,
     chunkCount: r.chunk_count,
     createdAt: r.created_at,
+    ignored: rules.length > 0 && isIgnoredByRules(rules, r.rel_path ?? '', r.name),
   }))
 }
 
@@ -517,7 +560,7 @@ export function listDocuments(kbId: string): DocumentInfo[] {
  */
 export function addDocumentsBulk(
   kbId: string,
-  items: Array<{ name: string; type: string; size: number; chunks: string[] }>,
+  items: Array<{ name: string; relPath?: string; type: string; size: number; chunks: string[] }>,
 ): DocumentInfo[] {
   const created: DocumentInfo[] = []
   if (items.length === 0) return created
@@ -526,13 +569,14 @@ export function addDocumentsBulk(
     for (const item of items) {
       const id = randomUUID()
       const createdAt = now()
-      runRaw('INSERT INTO documents (id, kb_id, name, type, size, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-        [id, kbId, item.name, item.type, item.size, createdAt])
+      const relPath = item.relPath ?? ''
+      runRaw('INSERT INTO documents (id, kb_id, name, rel_path, type, size, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        [id, kbId, item.name, relPath, item.type, item.size, createdAt])
       for (let i = 0; i < item.chunks.length; i += 1) {
         runRaw('INSERT INTO chunks (id, document_id, kb_id, ordinal, content) VALUES (?, ?, ?, ?, ?)',
           [randomUUID(), id, kbId, i, item.chunks[i]])
       }
-      created.push({ id, kbId, name: item.name, type: item.type, size: item.size, chunkCount: item.chunks.length, createdAt })
+      created.push({ id, kbId, name: item.name, relPath, type: item.type, size: item.size, chunkCount: item.chunks.length, createdAt })
     }
     runRaw('COMMIT')
     persist()
@@ -549,13 +593,14 @@ export function addDocumentWithChunks(
   type: string,
   size: number,
   chunks: string[],
+  relPath = '',
 ): DocumentInfo {
   const id = randomUUID()
   const createdAt = now()
   runRaw('BEGIN')
   try {
-    runRaw('INSERT INTO documents (id, kb_id, name, type, size, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-      [id, kbId, name, type, size, createdAt])
+    runRaw('INSERT INTO documents (id, kb_id, name, rel_path, type, size, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      [id, kbId, name, relPath, type, size, createdAt])
     for (let i = 0; i < chunks.length; i += 1) {
       runRaw('INSERT INTO chunks (id, document_id, kb_id, ordinal, content) VALUES (?, ?, ?, ?, ?)',
         [randomUUID(), id, kbId, i, chunks[i]])
@@ -566,7 +611,7 @@ export function addDocumentWithChunks(
     runRaw('ROLLBACK')
     throw error
   }
-  return { id, kbId, name, type, size, chunkCount: chunks.length, createdAt }
+  return { id, kbId, name, relPath, type, size, chunkCount: chunks.length, createdAt }
 }
 
 export function deleteDocument(id: string): void {
@@ -590,25 +635,65 @@ export interface ChunkRow {
   ordinal: number
 }
 
+/** 读取某知识库解析后的忽略规则（无规则返回空数组） */
+function ignoreRulesFor(kbId: string) {
+  return parseIgnoreRules(getIgnoreRules(kbId))
+}
+
 export function getChunksByKb(kbId: string): ChunkRow[] {
   // 只让 Markdown / Word / 源码文档进入检索索引与术语出处（与 INDEXABLE_DOC_TYPES 对齐）：
   // 仅历史遗留的其它类型（如 text）仍留在库里但不参与检索、扫描与图谱。
   const placeholders = INDEXABLE_DOC_TYPES.map(() => '?').join(',')
-  return all(`
-    SELECT c.id, c.document_id AS documentId, d.name AS documentName, c.content, c.ordinal
+  const rows = all(`
+    SELECT c.id, c.document_id AS documentId, d.name AS documentName, d.rel_path AS relPath, c.content, c.ordinal
     FROM chunks c JOIN documents d ON d.id = c.document_id
     WHERE c.kb_id = ? AND d.type IN (${placeholders}) ORDER BY d.name, c.ordinal
-  `, [kbId, ...INDEXABLE_DOC_TYPES]) as unknown as ChunkRow[]
+  `, [kbId, ...INDEXABLE_DOC_TYPES]) as unknown as Array<ChunkRow & { relPath?: string }>
+  const rules = ignoreRulesFor(kbId)
+  if (rules.length === 0) return rows.map(({ relPath: _rel, ...c }) => c)
+  // 按忽略规则过滤：被忽略文档的分块不进索引、不进术语出处
+  return rows
+    .filter((r) => !isIgnoredByRules(rules, r.relPath, r.documentName))
+    .map(({ relPath: _rel, ...c }) => c)
 }
 
-/** chunk 计数（只数参与检索的文档类型）：状态展示用，避免为取个数把十几万 chunk 全量读入内存 */
-export function countChunksByKb(kbId: string): number {
+/**
+ * 导出用：读取知识库全部分块，保留文档相对路径与类型。
+ * 与 getChunksByKb 同样的过滤口径（可检索类型 − 忽略规则命中），
+ * 但不丢 relPath，供「知识库转技能」时按原目录结构重建 references/。
+ */
+export function getChunksWithPathByKb(kbId: string): Array<ChunkRow & { relPath: string; type: string }> {
   const placeholders = INDEXABLE_DOC_TYPES.map(() => '?').join(',')
   const rows = all(`
-    SELECT COUNT(*) AS n FROM chunks c JOIN documents d ON d.id = c.document_id
-    WHERE c.kb_id = ? AND d.type IN (${placeholders})
+    SELECT c.id, c.document_id AS documentId, d.name AS documentName, d.rel_path AS relPath,
+           d.type AS type, c.content, c.ordinal
+    FROM chunks c JOIN documents d ON d.id = c.document_id
+    WHERE c.kb_id = ? AND d.type IN (${placeholders}) ORDER BY d.name, c.ordinal
+  `, [kbId, ...INDEXABLE_DOC_TYPES]) as unknown as Array<ChunkRow & { relPath: string; type: string }>
+  const rules = ignoreRulesFor(kbId)
+  if (rules.length === 0) return rows
+  return rows.filter((r) => !isIgnoredByRules(rules, r.relPath, r.documentName))
+}
+
+/** chunk 计数（参与检索的文档类型 − 被忽略规则命中的分块）：状态展示用 */
+export function countChunksByKb(kbId: string): number {
+  const placeholders = INDEXABLE_DOC_TYPES.map(() => '?').join(',')
+  const rules = ignoreRulesFor(kbId)
+  if (rules.length === 0) {
+    const rows = all(`
+      SELECT COUNT(*) AS n FROM chunks c JOIN documents d ON d.id = c.document_id
+      WHERE c.kb_id = ? AND d.type IN (${placeholders})
+    `, [kbId, ...INDEXABLE_DOC_TYPES])
+    return Number(rows[0]?.n ?? 0)
+  }
+  // 有规则时逐文档统计（忽略 glob 无法下推到 SQL）：按 rel_path + name 判定
+  const rows = all(`
+    SELECT d.id AS docId, d.name AS name, d.rel_path AS relPath, COUNT(c.id) AS n
+    FROM chunks c JOIN documents d ON d.id = c.document_id
+    WHERE c.kb_id = ? AND d.type IN (${placeholders}) GROUP BY d.id
   `, [kbId, ...INDEXABLE_DOC_TYPES])
-  return Number(rows[0]?.n ?? 0)
+  return rows.reduce((sum, r) =>
+    sum + (isIgnoredByRules(rules, r.relPath, r.name) ? 0 : Number(r.n ?? 0)), 0)
 }
 
 /* ------------------------------- 技能 ------------------------------- */
@@ -641,10 +726,12 @@ function toSkill(r: Record<string, any>): Skill {
     enabled: Number(r.enabled) === 1,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
-    source: r.source === 'package' ? 'package' : 'manual',
+    source: r.source === 'package' || r.source === 'kb' ? r.source : 'manual',
     packagePath: r.package_path ?? '',
     files,
     sourceUrl: r.source_url ?? '',
+    kbId: r.kb_id ?? '',
+    kbDocCount: Number(r.kb_doc_count ?? 0),
   }
 }
 
@@ -670,10 +757,12 @@ export function saveSkill(input: {
   instructions: string
   enabled?: boolean
   /** 文件包导入时带上；手写技能不传 */
-  source?: 'manual' | 'package'
+  source?: 'manual' | 'package' | 'kb'
   packagePath?: string
   files?: string[]
   sourceUrl?: string
+  kbId?: string
+  kbDocCount?: number
 }): Skill {
   const name = input.name.trim()
   if (!name) throw new Error('技能名称不能为空')
@@ -691,16 +780,18 @@ export function saveSkill(input: {
   const packagePath = input.packagePath ?? existing?.packagePath ?? ''
   const files = input.files ?? existing?.files ?? []
   const sourceUrl = input.sourceUrl ?? existing?.sourceUrl ?? ''
+  const kbId = input.kbId ?? existing?.kbId ?? ''
+  const kbDocCount = input.kbDocCount ?? existing?.kbDocCount ?? 0
   if (existing) {
     run(`UPDATE skills SET name=?, description=?, instructions=?, enabled=?, updated_at=?,
-         source=?, package_path=?, files=?, source_url=? WHERE id=?`,
+         source=?, package_path=?, files=?, source_url=?, kb_id=?, kb_doc_count=? WHERE id=?`,
       [name, description, instructions, enabled ? 1 : 0, stamp,
-        source, packagePath, JSON.stringify(files), sourceUrl, id])
+        source, packagePath, JSON.stringify(files), sourceUrl, kbId, kbDocCount, id])
   } else {
-    run(`INSERT INTO skills (id, name, description, instructions, enabled, created_at, updated_at, source, package_path, files, source_url)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+    run(`INSERT INTO skills (id, name, description, instructions, enabled, created_at, updated_at, source, package_path, files, source_url, kb_id, kb_doc_count)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [id, name, description, instructions, enabled ? 1 : 0, stamp, stamp,
-        source, packagePath, JSON.stringify(files), sourceUrl])
+        source, packagePath, JSON.stringify(files), sourceUrl, kbId, kbDocCount])
   }
   return getSkill(id)!
 }

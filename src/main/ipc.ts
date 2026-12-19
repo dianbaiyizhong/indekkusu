@@ -14,12 +14,14 @@ import { analyzeBatch, isAnalyzing, stopAnalysis } from './app-analyzer'
 import { clearIconCache, collectIcons, collectUsage } from './app-usage'
 import { applyOpacity, applyTheme, readOpacity, readTheme, type ThemeChoice } from './appearance'
 import { importSkillFromGitHub, importSkillFromPath } from './skill-package'
+import { buildKbSkillPackage, previewKbSkill } from './kb-skill'
 import * as github from './github'
 import * as s3 from './s3'
 import type { AppAnalysis, AppAnalyzePayload, AskPayload, ConversationConfig, DocumentInfo, InstalledApp, IpcResult, KnowledgeBase, ModelConfig, S3Config, S3ObjectInfo, TermCategory, TermDictionary, TermEntry, TermImportResult, TermScanResult } from '../shared/types'
 import { parseGithubMetas } from '../shared/types'
 import { fetchModelList } from './llm'
 import { ATTACHMENT_FILTERS, MAX_ATTACHMENTS, prepareAttachments } from './attachments'
+import { findIgnored, parseIgnoreRules } from './ignore-rules'
 
 function ok<T>(data: T): IpcResult<T> {
   return { ok: true, data }
@@ -67,8 +69,28 @@ function estimatePullBytes(item: unknown): number {
  * 供「选择文件」「拖拽文件」「遍历目录」「工程文档目录」四种入口复用。
  * 类型判定统一走 isIndexableFile()/detectDocType()，只收录 Markdown 与 Word 文档。
  */
-async function importPaths(kbId: string, filePaths: string[]): Promise<DocumentInfo[]> {
-  const pending: Array<{ name: string; type: string; size: number; chunks: string[] }> = []
+async function importPaths(kbId: string, filePaths: string[], baseDir?: string): Promise<DocumentInfo[]> {
+  const pending: Array<{ name: string; relPath: string; type: string; size: number; chunks: string[] }> = []
+  // 相对路径基准：显式 baseDir 优先，否则取所有文件的公共父目录（单文件即其所在目录）
+  let relBase = baseDir
+  if (!relBase && filePaths.length > 0) {
+    relBase = filePaths.length === 1
+      ? path.dirname(filePaths[0])
+      : filePaths.reduce((common, p) => {
+          const parts = path.dirname(p).split(/[\\/]/)
+          const cparts = common.split(/[\\/]/)
+          let i = 0
+          while (i < parts.length && i < cparts.length && parts[i].toLowerCase() === cparts[i].toLowerCase()) i += 1
+          return cparts.slice(0, i).join(path.sep) || path.sep
+        }, path.dirname(filePaths[0]))
+  }
+  const relOf = (fp: string): string => {
+    if (!relBase) return path.basename(fp)
+    try {
+      const rel = path.relative(relBase, fp).split(path.sep).join('/')
+      return rel && !rel.startsWith('..') ? rel : path.basename(fp)
+    } catch { return path.basename(fp) }
+  }
   for (const filePath of filePaths) {
     try {
       if (!isIndexableFile(filePath)) continue
@@ -77,7 +99,7 @@ async function importPaths(kbId: string, filePaths: string[]): Promise<DocumentI
       const text = await parseDocument(filePath, type)
       const chunks = splitByType(text, type)
       if (chunks.length === 0) continue
-      pending.push({ name: path.basename(filePath), type, size: fs.statSync(filePath).size, chunks })
+      pending.push({ name: path.basename(filePath), relPath: relOf(filePath), type, size: fs.statSync(filePath).size, chunks })
     } catch {
       // 单个文件失败不影响整批（如编码问题、权限问题）
       continue
@@ -182,7 +204,7 @@ export function registerIpc(): void {
     if (existing && !overwrite) throw new Error(`已存在同名技能「${pkg.name}」，勾选「覆盖同名技能」后再导入`)
     if (existing && existing.source !== 'package') {
       db.removeSkillPackageDir(pkg.packagePath)
-      throw new Error(`已存在同名手写技能「${pkg.name}」，请先改名或删除后再导入`)
+      throw new Error(`已存在同名技能「${pkg.name}」（手写或知识库导出），请先改名或删除后再导入`)
     }
     try {
       const saved = db.saveSkill({
@@ -260,6 +282,57 @@ export function registerIpc(): void {
     }
   })
 
+  /** 知识库转技能：导出前预览规模，不落盘 */
+  ipcMain.handle('skills:previewKb', (_e, kbId: string) => {
+    try {
+      return ok(previewKbSkill(kbId))
+    } catch (error) {
+      return fail(error)
+    }
+  })
+
+  /**
+   * 知识库转技能：导出静态技能包并注册为 source='kb' 的技能。
+   * 同名技能默认拒绝；overwrite=true 时复用其 id（保留启用状态）并清掉旧包目录。
+   */
+  ipcMain.handle('skills:exportKb', (_e, input: {
+    kbId: string
+    name?: string
+    description?: string
+    extraInstructions?: string
+    overwrite?: boolean
+  }) => {
+    let built: ReturnType<typeof buildKbSkillPackage> | null = null
+    try {
+      const built0 = buildKbSkillPackage(input.kbId, input)
+      built = built0
+      const existing = db.getSkillByName(built0.name)
+      if (existing && !input.overwrite) {
+        db.removeSkillPackageDir(built0.packagePath)
+        throw new Error(`已存在同名技能「${built0.name}」，勾选「覆盖同名技能」后再导出`)
+      }
+      const saved = db.saveSkill({
+        id: existing?.id,
+        name: built0.name,
+        description: built0.description,
+        instructions: built0.instructions,
+        enabled: existing?.enabled ?? true,
+        source: 'kb',
+        packagePath: built0.packagePath,
+        files: built0.files,
+        kbId: built0.kbId,
+        kbDocCount: built0.docCount,
+      })
+      if (existing?.packagePath && existing.packagePath !== built0.packagePath) {
+        db.removeSkillPackageDir(existing.packagePath)
+      }
+      return ok(saved)
+    } catch (error) {
+      if (built) db.removeSkillPackageDir(built.packagePath)
+      return fail(error)
+    }
+  })
+
   /* ------------------------------ 知识库 ------------------------------ */
   ipcMain.handle('kb:list', () => ok(db.listKnowledgeBases()))
   ipcMain.handle('kb:create', (
@@ -293,6 +366,28 @@ export function registerIpc(): void {
     } catch (error) {
       return fail(error)
     }
+  })
+  /** 读取知识库忽略规则 */
+  ipcMain.handle('kb:ignoreRules:get', (_e, id: string) => {
+    try { return ok(db.getIgnoreRules(id)) } catch (error) { return fail(error) }
+  })
+  /** 预览当前规则命中的文档（不改规则，用传入的文本试算） */
+  ipcMain.handle('kb:ignoreRules:preview', (_e, id: string, rulesText: string) => {
+    try {
+      const rules = parseIgnoreRules(rulesText ?? '')
+      const docs = db.listDocuments(id).map((d) => ({ name: d.name, relPath: d.relPath ?? '', id: d.id }))
+      const hit = rules.length === 0 ? [] : findIgnored(rules, docs)
+      return ok(hit.map((d) => ({ name: d.name, relPath: d.relPath })))
+    } catch (error) { return fail(error) }
+  })
+  /** 保存忽略规则并重建索引：被忽略文档的分块从检索索引移除 */
+  ipcMain.handle('kb:ignoreRules:set', (_e, id: string, rulesText: string) => {
+    try {
+      db.setIgnoreRules(id, rulesText ?? '')
+      invalidate(id)
+      startBuild(id)
+      return ok(true)
+    } catch (error) { return fail(error) }
   })
 
   /* ------------------------------ 目录选择 ------------------------------ */
@@ -378,8 +473,9 @@ export function registerIpc(): void {
         properties: ['openDirectory'],
       })
       if (result.canceled || result.filePaths.length === 0) return ok([])
-      const files = walkDirectory(result.filePaths[0])
-      return ok(await importPaths(kbId, files))
+      const root = result.filePaths[0]
+      const files = walkDirectory(root)
+      return ok(await importPaths(kbId, files, root))
     } catch (error) {
       return fail(error)
     }
@@ -578,7 +674,7 @@ export function registerIpc(): void {
       }
 
       // 解析与分块：单个文件失败不影响整批
-      const ready: Array<{ name: string; type: string; size: number; chunks: string[] }> = []
+      const ready: Array<{ name: string; relPath: string; type: string; size: number; chunks: string[] }> = []
       emit('parse', 0, pending.length)
       for (let pi = 0; pi < pending.length; pi += 1) {
         const item = pending[pi]
@@ -587,7 +683,7 @@ export function registerIpc(): void {
           // 文件内容前加路径头，便于检索与引用溯源
           const chunks = splitByType(`来源文档: ${item.name}\n${text}`, item.type)
           if (chunks.length === 0) continue
-          ready.push({ name: item.name, type: item.type, size: item.size, chunks })
+          ready.push({ name: item.name, relPath: item.name, type: item.type, size: item.size, chunks })
         } catch {
           continue
         }
@@ -686,7 +782,7 @@ export function registerIpc(): void {
       emit('download', objects.length, objects.length)
 
       // 解析与分块：单个失败不影响整批（与 GitHub 导入同构）
-      const ready: Array<{ name: string; type: string; size: number; chunks: string[] }> = []
+      const ready: Array<{ name: string; relPath: string; type: string; size: number; chunks: string[] }> = []
       emit('parse', 0, pending.length)
       for (let i = 0; i < pending.length; i += 1) {
         const item = pending[i]
@@ -694,7 +790,7 @@ export function registerIpc(): void {
           const text = await parseDocumentBytes(item.name, item.buf)
           const chunks = splitByType(`来源文档: ${item.name}\n${text}`, item.type)
           if (chunks.length === 0) continue
-          ready.push({ name: item.name, type: item.type, size: item.size, chunks })
+          ready.push({ name: item.name, relPath: item.name, type: item.type, size: item.size, chunks })
         } catch { /* 解析失败跳过 */ }
         if (i % 20 === 0 || i === pending.length - 1) emit('parse', i + 1, pending.length)
       }

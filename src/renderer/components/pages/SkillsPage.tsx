@@ -4,7 +4,7 @@
  *   未勾选的也会作为 use_skill 工具暴露给模型，由模型按描述判断是否取用。
  */
 import { useEffect, useState } from 'react'
-import { Wand2, Plus, Pencil, Trash2, Check, X, Sparkles, FolderUp, Link2, Package, FolderOpen, Loader2 } from 'lucide-react'
+import { Wand2, Plus, Pencil, Trash2, Check, X, Sparkles, FolderUp, Link2, Package, FolderOpen, Loader2, Database, RefreshCw } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Button } from '@/renderer/components/ui/button'
 import { Badge } from '@/renderer/components/ui/badge'
@@ -14,7 +14,7 @@ import { Textarea } from '@/renderer/components/ui/textarea'
 import { Switch } from '@/renderer/components/ui/switch'
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/renderer/components/ui/card'
 import { api, errorMessage, unwrap } from '../../api'
-import type { Skill } from '@/shared/types'
+import type { KbSkillPreview, KnowledgeBase, Skill } from '@/shared/types'
 
 interface FormState {
   name: string
@@ -24,6 +24,13 @@ interface FormState {
 }
 
 const emptyForm: FormState = { name: '', description: '', instructions: '', enabled: true }
+
+/** 把字节数格式化成人类可读体积 */
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+}
 
 const TEMPLATE = `适用场景：说明什么时候该用这个技能。
 
@@ -44,9 +51,23 @@ export default function SkillsPage({ notify }: { notify: (msg: string, kind?: 'o
   const [overwrite, setOverwrite] = useState(false)
   const [expandedId, setExpandedId] = useState<string | null>(null)
 
+  // 知识库转技能
+  const [showKbExport, setShowKbExport] = useState(false)
+  const [kbList, setKbList] = useState<KnowledgeBase[]>([])
+  const [kbId, setKbId] = useState('')
+  const [kbPreview, setKbPreview] = useState<KbSkillPreview | null>(null)
+  const [kbName, setKbName] = useState('')
+  const [kbDesc, setKbDesc] = useState('')
+  const [kbExtra, setKbExtra] = useState('')
+  const [kbOverwrite, setKbOverwrite] = useState(false)
+  const [exporting, setExporting] = useState(false)
+  const [previewing, setPreviewing] = useState(false)
+
   const load = async () => {
     try {
-      setSkills(unwrap(await api.skills.list()))
+      const [skillList, kbResult] = await Promise.all([api.skills.list(), api.kb.list()])
+      setSkills(unwrap(skillList))
+      setKbList(unwrap(kbResult))
     } catch (error) {
       notify(errorMessage(error), 'err')
     }
@@ -154,6 +175,49 @@ export default function SkillsPage({ notify }: { notify: (msg: string, kind?: 'o
     }
   }
 
+  /** 选择知识库：拉取预览并预填名称/描述 */
+  async function selectKb(id: string) {
+    setKbId(id)
+    setKbPreview(null)
+    setKbName('')
+    setKbDesc('')
+    if (!id) return
+    setPreviewing(true)
+    try {
+      const preview = unwrap(await api.skills.previewKb(id))
+      setKbPreview(preview)
+      setKbName(`${preview.kbName}参考`)
+      setKbDesc(`用户的问题需要参考知识库「${preview.kbName}」的资料时使用；内含 ${preview.docCount} 份文档原文摘录。`)
+    } catch (error) {
+      notify(errorMessage(error), 'err')
+    } finally {
+      setPreviewing(false)
+    }
+  }
+
+  async function exportFromKb() {
+    if (!kbId) { notify('请选择知识库', 'err'); return }
+    if (!kbName.trim()) { notify('技能名称不能为空', 'err'); return }
+    setExporting(true)
+    try {
+      const skill = unwrap(await api.skills.exportKb({
+        kbId,
+        name: kbName.trim(),
+        description: kbDesc.trim(),
+        extraInstructions: kbExtra.trim(),
+        overwrite: kbOverwrite,
+      }))
+      notify(`已从知识库导出技能「${skill.name}」（${(skill as Skill & { kbDocCount?: number }).kbDocCount ?? 0} 份文档）`, 'ok')
+      setShowKbExport(false)
+      setKbExtra('')
+      await load()
+    } catch (error) {
+      notify(errorMessage(error), 'err')
+    } finally {
+      setExporting(false)
+    }
+  }
+
   const enabledCount = skills.filter((s) => s.enabled).length
 
   return (
@@ -165,14 +229,22 @@ export default function SkillsPage({ notify }: { notify: (msg: string, kind?: 'o
           <span className="text-[11px] text-muted-foreground">可复用的指令，问答时手动勾选或由模型按需调用</span>
           <div className="ml-auto flex items-center gap-2">
             <Button
+              variant={showKbExport ? 'default' : 'outline'}
+              size="sm"
+              className="h-7 gap-1 text-[11px]"
+              onClick={() => { setShowKbExport((v) => !v); setShowImport(false); setShowForm(false) }}
+            >
+              <Database className="size-3.5" />知识库转技能
+            </Button>
+            <Button
               variant="outline"
               size="sm"
               className="h-7 gap-1 text-[11px]"
-              onClick={() => { setShowImport((v) => !v); setShowForm(false) }}
+              onClick={() => { setShowImport((v) => !v); setShowForm(false); setShowKbExport(false) }}
             >
               <FolderUp className="size-3.5" />导入技能包
             </Button>
-            <Button size="sm" className="h-7 gap-1 text-[11px]" onClick={startCreate}>
+            <Button size="sm" className="h-7 gap-1 text-[11px]" onClick={() => { startCreate(); setShowKbExport(false) }}>
               <Plus className="size-3.5" />新建技能
             </Button>
           </div>
@@ -188,11 +260,87 @@ export default function SkillsPage({ notify }: { notify: (msg: string, kind?: 'o
               <code className="mx-1 rounded bg-muted/60 px-1 py-0.5 text-[10px]">use_skill</code>
               暴露给模型，模型按「描述」判断是否取用。停用的技能两种方式都不会出现。当前启用 {enabledCount} / {skills.length} 个。
               <br />
-              <span className="text-foreground/80">文件包技能</span>：导入带 <code className="mx-1 rounded bg-muted/60 px-1 py-0.5 text-[10px]">SKILL.md</code> 的开源技能包后，模型取用时还能用
+              <span className="text-foreground/80">文件包技能</span>：导入带 <code className="mx-1 rounded bg-muted/60 px-1 py-0.5 text-[10px]">SKILL.md</code> 的开源技能包，或用「知识库转技能」把现有知识库导出成参考文档包，模型取用时能用
               <code className="mx-1 rounded bg-muted/60 px-1 py-0.5 text-[10px]">read_skill_file</code> 按需读取包内的参考文档、模板与脚本。
             </CardDescription>
           </CardHeader>
         </Card>
+
+        {showKbExport && (
+          <Card className="border-primary/40 bg-card/60">
+            <CardHeader className="pb-3">
+              <CardTitle className="flex items-center gap-2 text-sm">
+                <Database className="size-4 text-primary" />从知识库生成技能
+              </CardTitle>
+              <CardDescription>
+                把一个知识库的全部文档导出成标准技能包（<code className="rounded bg-muted/60 px-1 py-0.5 text-[10px]">SKILL.md</code> +
+                <code className="mx-1 rounded bg-muted/60 px-1 py-0.5 text-[10px]">references/</code>），问答时就能像其它技能一样勾选或让模型按需读取，作为参考知识库来开发。
+                这是<strong className="text-foreground/90">静态快照</strong>，知识库更新后需重新导出。
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              <div>
+                <Label className="mb-1.5 block text-xs">选择知识库</Label>
+                <select
+                  value={kbId}
+                  onChange={(e) => void selectKb(e.target.value)}
+                  className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs"
+                >
+                  <option value="">— 请选择 —</option>
+                  {kbList.map((kb) => <option key={kb.id} value={kb.id}>{kb.name}</option>)}
+                </select>
+              </div>
+
+              {previewing && (
+                <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
+                  <Loader2 className="size-3.5 animate-spin" />正在分析知识库规模…
+                </div>
+              )}
+              {kbPreview && (
+                <div className="rounded-lg border border-border/60 bg-muted/30 px-3 py-2 text-[11px] leading-relaxed text-muted-foreground">
+                  <span className="text-foreground/90">{kbPreview.kbName}</span> · {kbPreview.docCount} 份文档 · {kbPreview.chunkCount} 个分块 · 正文约 {formatBytes(kbPreview.totalBytes)}
+                  {kbPreview.splitFiles > 0 && <> · {kbPreview.splitFiles} 份文档过大会自动分片</>}
+                  {kbPreview.docCount === 0 && <span className="ml-1 text-destructive">（没有可导出的文档，请先在知识库页面建索引）</span>}
+                </div>
+              )}
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <Label className="mb-1.5 block text-xs">技能名称</Label>
+                  <Input value={kbName} onChange={(e) => setKbName(e.target.value)} placeholder="例如：公司规范参考" className="h-8 text-xs" />
+                </div>
+                <div>
+                  <Label className="mb-1.5 block text-xs">描述（何时使用）</Label>
+                  <Input value={kbDesc} onChange={(e) => setKbDesc(e.target.value)} placeholder="描述决定模型能否按需选对技能" className="h-8 text-xs" />
+                </div>
+              </div>
+              <div>
+                <Label className="mb-1.5 block text-xs">附加说明（可选）</Label>
+                <Textarea
+                  value={kbExtra}
+                  onChange={(e) => setKbExtra(e.target.value)}
+                  placeholder="例如：回答时优先引用其中的接口约定；代码要遵循文档里的命名规范…"
+                  className="min-h-[80px] text-xs leading-relaxed"
+                />
+              </div>
+              <div className="flex items-center justify-between pt-1">
+                <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                  <Switch checked={kbOverwrite} onCheckedChange={setKbOverwrite} />
+                  覆盖同名技能
+                </label>
+                <div className="flex items-center gap-2">
+                  <Button variant="ghost" size="sm" className="h-7 gap-1 text-[11px]" onClick={() => setShowKbExport(false)}>
+                    <X className="size-3.5" />收起
+                  </Button>
+                  <Button size="sm" className="h-7 gap-1 text-[11px]" onClick={() => void exportFromKb()} disabled={exporting || !kbId || !kbPreview || kbPreview.docCount === 0}>
+                    {exporting ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
+                    {exporting ? '导出中…' : '生成技能'}
+                  </Button>
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+        )}
 
         {showImport && (
           <Card className="border-primary/40 bg-card/60">
@@ -308,7 +456,7 @@ export default function SkillsPage({ notify }: { notify: (msg: string, kind?: 'o
 
         {skills.length === 0 && !showForm && (
           <div className="rounded-xl border border-dashed border-border/70 p-8 text-center text-xs leading-relaxed text-muted-foreground">
-            还没有技能。点右上角「新建技能」手写一段指令，或点「导入技能包」把开源的 SKILL.md 技能包收进来。
+            还没有技能。点右上角「新建技能」手写一段指令，点「知识库转技能」把现有知识库导出成参考文档包，或点「导入技能包」把开源的 SKILL.md 技能包收进来。
           </div>
         )}
 
@@ -329,14 +477,19 @@ export default function SkillsPage({ notify }: { notify: (msg: string, kind?: 'o
                     <Badge variant={skill.enabled ? 'default' : 'outline'} className="h-4 px-1.5 text-[9px]">
                       {skill.enabled ? '已启用' : '已停用'}
                     </Badge>
-                    {skill.source === 'package' && (
+                    {skill.source === 'kb' && (
+                      <Badge variant="outline" className="h-4 gap-1 px-1.5 text-[9px]">
+                        <Database className="size-2.5" />知识库 · {skill.kbDocCount ?? 0} 份文档
+                      </Badge>
+                    )}
+                    {(skill.source === 'package' || skill.source === 'kb') && (
                       <Badge
                         variant="outline"
                         className="h-4 cursor-pointer gap-1 px-1.5 text-[9px]"
                         onClick={() => setExpandedId(expandedId === skill.id ? null : skill.id)}
                         title="点击查看包内文件"
                       >
-                        <Package className="size-2.5" />文件包 · {skill.files.length} 个文件
+                        <Package className="size-2.5" />{skill.files.length} 个文件
                       </Badge>
                     )}
                   </div>
@@ -346,10 +499,11 @@ export default function SkillsPage({ notify }: { notify: (msg: string, kind?: 'o
                   <p className="mt-1.5 line-clamp-2 whitespace-pre-wrap text-[11px] leading-relaxed text-muted-foreground/80">
                     {skill.instructions}
                   </p>
-                  {skill.source === 'package' && expandedId === skill.id && (
+                  {(skill.source === 'package' || skill.source === 'kb') && expandedId === skill.id && (
                     <div className="mt-2 rounded-lg border border-border/60 bg-muted/30 p-2">
                       <div className="mb-1 flex items-center gap-2 text-[10px] text-muted-foreground">
                         <span>包内文件</span>
+                        {skill.source === 'kb' && <span>· 来自知识库，更新后请重新导出</span>}
                         {skill.sourceUrl && <span className="truncate">· 来源 {skill.sourceUrl}</span>}
                       </div>
                       <div className="max-h-40 overflow-y-auto font-mono text-[10px] leading-relaxed text-muted-foreground/90">
@@ -364,7 +518,7 @@ export default function SkillsPage({ notify }: { notify: (msg: string, kind?: 'o
                     onCheckedChange={(v) => void toggle(skill, v)}
                     aria-label={`启用技能 ${skill.name}`}
                   />
-                  {skill.source === 'package' && (
+                  {(skill.source === 'package' || skill.source === 'kb') && (
                     <Button
                       variant="ghost"
                       size="icon"

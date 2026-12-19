@@ -104,6 +104,8 @@ export default function TermsPage({ notify }: Props) {
   const [detailTitle, setDetailTitle] = useState('')
   const [pickedNode, setPickedNode] = useState<TermGraphNode | null>(null)
   const [graphKb, setGraphKb] = useState('')
+  /** 图谱范围是否已确定：等知识库列表回来、默认选中第一个库后再加载图谱，避免首帧按「全部」加载 */
+  const [graphKbReady, setGraphKbReady] = useState(false)
   const [layoutType, setLayoutType] = useState<GraphLayoutType>('force')
   const [paletteName, setPaletteName] = useState<PaletteName>('neon')
   const [dbInfo, setDbInfo] = useState<{ path: string; dir: string } | null>(null)
@@ -113,15 +115,13 @@ export default function TermsPage({ notify }: Props) {
     try {
       // 图谱与全量出处都走「token 元信息 + 分块拉取」：整包一次过 IPC 会触发
       // V8 ValueSerializer 序列化超大 payload 的主进程 SIGTRAP 闪退（渲染图谱即闪退的根因）
-      const [t, m, k, om, p] = await Promise.all([
+      const [t, m, om, p] = await Promise.all([
         api.terms.list(),
         api.terms.graph({ kbId: graphKb || undefined }),
-        api.kb.list(),
         api.terms.occurrencesBegin(),
         api.app.dataPath(),
       ])
       setTerms(unwrap(t))
-      setKbs(unwrap(k))
       setDbInfo(unwrap(p))
 
       const meta = unwrap(m)
@@ -155,7 +155,22 @@ export default function TermsPage({ notify }: Props) {
     }
   }
 
-  useEffect(() => { void load() }, [graphKb])
+  // 先拉知识库列表：默认选中第一个库（而非「全部」），范围确定后再加载图谱
+  useEffect(() => {
+    void (async () => {
+      try {
+        const list = unwrap(await api.kb.list())
+        setKbs(list)
+        // 默认按第一个知识库显示；用户之后可手动切回「全部知识库」
+        if (list.length > 0) setGraphKb(list[0].id)
+      } catch (error) {
+        notify(errorMessage(error), 'err')
+      } finally {
+        setGraphKbReady(true)
+      }
+    })()
+  }, [])
+  useEffect(() => { if (graphKbReady) void load() }, [graphKb, graphKbReady])
 
   // 订阅主进程的重建出处进度（terms:progress）
   useEffect(() => api.terms.onScanProgress(setScanProgress), [])
@@ -323,7 +338,7 @@ export default function TermsPage({ notify }: Props) {
       <div className="flex shrink-0 items-center gap-3">
         <div className="flex items-center gap-2">
           <BookMarked className="size-4 text-primary" />
-          <h1 className="text-sm font-semibold">术语字典</h1>
+          <h1 className="text-sm font-semibold">知识图谱</h1>
           <span className="text-[10px] text-muted-foreground">分词表 · 出处地图</span>
         </div>
         <div className="ml-auto flex items-center gap-1.5">

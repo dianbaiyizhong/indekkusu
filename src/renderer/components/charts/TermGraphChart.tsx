@@ -160,16 +160,20 @@ function glyphTile(name: string, color: string): string {
   return uri
 }
 
-/** 有 logo 节点：分类底色打底，logo cover 裁成方形后按 alpha 质心校正，使视觉重心落在圆心 */
-function logoTile(img: HTMLImageElement, src: string, color: string): string {
-  const key = `logo|${color}|${src}`
+/**
+ * 有 logo 节点：透明底，只画 logo（cover 裁成方形后按 alpha 质心校正到圆心）。
+ * 不再用分类色填满方形——用户要的是「有 icon 的节点去掉圆形色块背景」，
+ * 透明区域由 sdfCircle 裁成圆后透出画布背景，描边仍由 layerBorder 单独画。
+ * 缓存 key 不含 color（贴图与分类色无关）。
+ */
+function logoTile(img: HTMLImageElement, src: string): string {
+  const key = `logo-bare|${src}`
   const hit = tileCache.get(key)
   if (hit) return hit
   const cv = document.createElement('canvas')
   cv.width = cv.height = TILE_SIZE
   const ctx = cv.getContext('2d')!
-  ctx.fillStyle = color
-  ctx.fillRect(0, 0, TILE_SIZE, TILE_SIZE)
+  // 画布默认全透明，不 fillRect，背景透出图谱底色
   const side = Math.min(img.width, img.height) || 1
   const [dx, dy] = logoCentroid(img, src)
   ctx.drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side,
@@ -587,7 +591,7 @@ export function TermGraphChart({ graph, theme, paletteName, layoutType, onPick }
         const logo = n.kind === 'term' && n.icon && !isIsolated ? logoImgs.get(n.icon) : null
         // 单张不透明贴图：底色 + logo / 首字符。不再是 layerFill + layerImage 叠层
         // （后者在 @sigma/node-image@4 下部分节点会丢纹理坐标、显示成纯色圆）。
-        const image = logo ? logoTile(logo, n.icon!, color) : glyphTile(n.name, color)
+        const image = logo ? logoTile(logo, n.icon!) : glyphTile(n.name, color)
         const attrs: Record<string, unknown> = {
           x: p.x, y: p.y,
           size: n.symbolSize,
@@ -635,8 +639,9 @@ export function TermGraphChart({ graph, theme, paletteName, layoutType, onPick }
               borderColor: { type: 'color', default: 'transparent' },
             },
             layers: [
-              // 贴图已自带分类底色，单层 layerImage 即可；不要再叠 layerFill —— 
+              // 单层 layerImage 即可；不要再叠 layerFill ——
               // @sigma/node-image@4 与 layerFill 共用属性纹理时会让部分节点丢纹理坐标。
+              // 有 logo 节点贴图为透明底（只画 logo），无 logo 节点贴图自带分类底色。
               layerImage({
                 drawingMode: 'image',
                 padding: 0,

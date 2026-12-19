@@ -113,6 +113,8 @@ export interface KnowledgeBase {
   sourcePath: string
   /** 来源附加信息（JSON 字符串，如 GitHub owner/repo/branch） */
   sourceMeta: string
+  /** 忽略规则（gitignore 风格逐行文本）；命中的文档不进检索索引 */
+  ignoreRules?: string
   createdAt: string
   docCount?: number
 }
@@ -121,10 +123,14 @@ export interface DocumentInfo {
   id: string
   kbId: string
   name: string
+  /** 相对导入根的路径（本地目录/仓库/对象存储），供忽略规则匹配；历史文档为空 */
+  relPath?: string
   type: string
   size: number
   chunkCount: number
   createdAt: string
+  /** 是否被当前知识库的忽略规则命中（命中则不参与检索） */
+  ignored?: boolean
 }
 
 export interface Citation {
@@ -208,14 +214,43 @@ export interface Skill {
   enabled: boolean
   createdAt: string
   updatedAt: string
-  /** manual：界面里手写；package：从 SKILL.md 文件包导入 */
-  source: 'manual' | 'package'
-  /** 文件包在应用数据目录下的绝对路径（仅 package） */
+  /** manual：界面里手写；package：从 SKILL.md 文件包导入；kb：由知识库导出生成 */
+  source: 'manual' | 'package' | 'kb'
+  /** 文件包在应用数据目录下的绝对路径（仅 package / kb） */
   packagePath: string
-  /** 文件包内的相对路径清单（仅 package） */
+  /** 文件包内的相对路径清单（仅 package / kb） */
   files: string[]
   /** 导入来源链接（GitHub 导入时记录） */
   sourceUrl: string
+  /** 来源知识库 id（仅 kb），用于展示「来自知识库 X」 */
+  kbId?: string
+  /** 导出时的文档数量与大致字节数（仅 kb） */
+  kbDocCount?: number
+}
+
+/** 知识库导出技能包的请求 */
+export interface ExportKbSkillInput {
+  kbId: string
+  /** 技能名称，默认取知识库名 */
+  name?: string
+  /** 技能描述，默认自动生成 */
+  description?: string
+  /** 追加到 SKILL.md 指令正文的自定义说明 */
+  extraInstructions?: string
+  /** 同名技能已存在时是否覆盖（覆盖会重建文件包） */
+  overwrite?: boolean
+}
+
+/** 知识库导出技能包的预览信息（导出前展示规模） */
+export interface KbSkillPreview {
+  kbId: string
+  kbName: string
+  docCount: number
+  chunkCount: number
+  /** 去重拼接后的正文总字节数 */
+  totalBytes: number
+  /** 单文件体积超限、将被拆分的文件数 */
+  splitFiles: number
 }
 
 /** 每个会话独立保存自己的模型、知识库集合、工作目录与手动启用的技能 */

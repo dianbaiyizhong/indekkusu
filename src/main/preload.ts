@@ -34,6 +34,8 @@ const api = {
     importPath: (kind: 'dir' | 'zip', overwrite?: boolean) => invoke('skills:importPath', kind, overwrite),
     importGitHub: (url: string, overwrite?: boolean) => invoke('skills:importGitHub', url, overwrite),
     reveal: (id: string) => invoke('skills:reveal', id),
+    previewKb: (kbId: string) => invoke('skills:previewKb', kbId),
+    exportKb: (input: unknown) => invoke('skills:exportKb', input),
   },
   kb: {
     list: () => invoke('kb:list'),
@@ -41,6 +43,11 @@ const api = {
       invoke('kb:create', name, description, sourceType, sourcePath, sourceMeta),
     remove: (id: string) => invoke('kb:delete', id),
     rename: (id: string, name: string, description: string) => invoke('kb:rename', id, name, description),
+    ignoreRules: {
+      get: (id: string) => invoke('kb:ignoreRules:get', id),
+      preview: (id: string, rules: string) => invoke('kb:ignoreRules:preview', id, rules),
+      set: (id: string, rules: string) => invoke('kb:ignoreRules:set', id, rules),
+    },
   },
   dialog: {
     pickDirectory: (title?: string) => invoke('dialog:pickDirectory', title),

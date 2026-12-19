@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { MessageSquareText, LibraryBig, Settings2, Palette, Boxes, ShieldCheck, CheckCircle2, AlertCircle, BookMarked, Wand2 } from 'lucide-react'
+import { MessageSquareText, LibraryBig, Settings2, Palette, Boxes, ShieldCheck, CheckCircle2, AlertCircle, Network, Wand2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { TooltipProvider } from '@/renderer/components/ui/tooltip'
 import TitleBar from './components/TitleBar'
@@ -18,7 +18,7 @@ const NAV: { id: Tab; label: string; icon: typeof MessageSquareText }[] = [
   { id: 'chat', label: '对话问答', icon: MessageSquareText },
   { id: 'apps', label: '应用分析', icon: Boxes },
   { id: 'knowledge', label: '知识库', icon: LibraryBig },
-  { id: 'terms', label: '术语词典', icon: BookMarked },
+  { id: 'terms', label: '知识图谱', icon: Network },
   { id: 'skills', label: '技能配置', icon: Wand2 },
   { id: 'settings', label: '模型配置', icon: Settings2 },
   { id: 'appearance', label: '外观设置', icon: Palette },

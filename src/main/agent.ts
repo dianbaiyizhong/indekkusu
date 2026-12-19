@@ -102,7 +102,8 @@ function runSkillTool(skills: Skill[], args: Record<string, unknown>): string {
 
 /** 技能包附带文件的提示：告诉模型有哪些文件、怎么读 */
 function packageHint(skill: Skill): string {
-  if (skill.source !== 'package') return ''
+  // package / kb 都是落盘文件包，统一按 packagePath 判断
+  if (!skill.packagePath) return ''
   const files = packageFileList(skill)
   if (files.length === 0) return ''
   const shown = files.slice(0, 60).map((f) => `- ${f}`).join('\n')
@@ -114,8 +115,8 @@ export function runSkillFileTool(skills: Skill[], args: Record<string, unknown>)
   const name = String(args.skill ?? '').trim()
   const rel = String(args.path ?? '').trim().replace(/^\/+/, '')
   const skill = skills.find((s) => s.name.toLowerCase() === name.toLowerCase())
-  if (!skill || skill.source !== 'package' || !skill.packagePath) {
-    return `错误：没有名为「${name}」的技能包。可用技能包：${skills.filter((s) => s.source === 'package').map((s) => s.name).join('、') || '（无）'}`
+  if (!skill || !skill.packagePath) {
+    return `错误：没有名为「${name}」的技能包。可用技能包：${skills.filter((s) => !!s.packagePath).map((s) => s.name).join('、') || '（无）'}`
   }
   if (!rel) return '错误：path 不能为空'
   const root = path.resolve(skill.packagePath)
@@ -325,8 +326,8 @@ export async function runAgent(payload: AskPayload, hooks: AgentHooks): Promise<
 
   /* 3) 生成 + 工具调用循环 */
   let answer = ''
-  // 带文件包的技能（手动或自动）都允许模型读取包内文件
-  const packageSkills = enabledSkills.filter((s) => s.source === 'package' && s.packagePath)
+  // 带文件包的技能（导入包 / 知识库导出包）都允许模型读取包内文件
+  const packageSkills = enabledSkills.filter((s) => !!s.packagePath)
   const workspaceTools = workDir
     ? (ENABLE_COMMAND_TOOL ? WORKSPACE_TOOLS : WORKSPACE_TOOLS.filter((t) => t.function.name !== 'run_command'))
     : []

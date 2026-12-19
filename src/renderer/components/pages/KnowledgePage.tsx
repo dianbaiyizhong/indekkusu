@@ -2,12 +2,13 @@
 import { useEffect, useRef, useState } from 'react'
 import {
   Plus, LibraryBig, FileText, UploadCloud, Trash2, FileType2, Database, Loader2,
-  FolderOpen, MousePointerClick, Sparkles, GitBranch, Cloud, Check,
+  FolderOpen, MousePointerClick, Sparkles, GitBranch, Cloud, Check, ListFilter, Save, EyeOff,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Button } from '@/renderer/components/ui/button'
 import { Input } from '@/renderer/components/ui/input'
 import { Badge } from '@/renderer/components/ui/badge'
+import { Switch } from '@/renderer/components/ui/switch'
 import { Card, CardContent } from '@/renderer/components/ui/card'
 import { api, errorMessage, unwrap } from '../../api'
 import type { DocumentInfo, KnowledgeBase, KnowledgeSourceType, SearchIndexStatus } from '@/shared/types'
@@ -64,6 +65,16 @@ export default function KnowledgePage({ kbId, onSelectKb, notify, onAskQuestion 
   /** 文档列表分页与名称过滤：文档多时全量渲染会卡，每页只画一页 */
   const [docPage, setDocPage] = useState(1)
   const [docFilter, setDocFilter] = useState('')
+  /** 是否显示被忽略规则命中的文档（默认显示，可关掉只看参与检索的） */
+  const [showIgnored, setShowIgnored] = useState(true)
+  /** 分页器「跳至第 N 页」输入框 */
+  const [jumpPage, setJumpPage] = useState('')
+  /** 忽略规则编辑：当前文本、已保存基线、命中预览、展开状态 */
+  const [ignoreRules, setIgnoreRules] = useState('')
+  const [savedRules, setSavedRules] = useState('')
+  const [ignorePreview, setIgnorePreview] = useState<Array<{ name: string; relPath: string }>>([])
+  const [rulesOpen, setRulesOpen] = useState(false)
+  const [rulesSaving, setRulesSaving] = useState(false)
   const dragDepth = useRef(0)
 
   const loadBases = async () => {
@@ -96,6 +107,47 @@ export default function KnowledgePage({ kbId, onSelectKb, notify, onAskQuestion 
     finally { setRebuilding(false) }
   }
 
+  /** 载入当前知识库的忽略规则 */
+  const loadRules = async () => {
+    if (!kbId) { setIgnoreRules(''); setSavedRules(''); setIgnorePreview([]); return }
+    try {
+      const text = unwrap(await api.kb.ignoreRules.get(kbId))
+      setIgnoreRules(text)
+      setSavedRules(text)
+      if (text.trim()) {
+        try { setIgnorePreview(unwrap(await api.kb.ignoreRules.preview(kbId, text))) }
+        catch { setIgnorePreview([]) }
+      } else setIgnorePreview([])
+    } catch { /* 规则允许失败为空 */ }
+  }
+
+  /** 规则文本变化时预览命中文档（防抖 350ms） */
+  const previewRules = async (text: string) => {
+    if (!kbId) return
+    try { setIgnorePreview(unwrap(await api.kb.ignoreRules.preview(kbId, text))) }
+    catch { setIgnorePreview([]) }
+  }
+  useEffect(() => {
+    if (!rulesOpen || !kbId) return
+    if (ignoreRules === savedRules) { return }
+    const t = setTimeout(() => { void previewRules(ignoreRules) }, 350)
+    return () => clearTimeout(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ignoreRules, rulesOpen, kbId])
+
+  /** 保存忽略规则：主进程会重建索引，被忽略文档不再参与检索 */
+  async function saveRules() {
+    if (!kbId || rulesSaving) return
+    setRulesSaving(true)
+    try {
+      await unwrap(await api.kb.ignoreRules.set(kbId, ignoreRules))
+      setSavedRules(ignoreRules)
+      await Promise.all([loadIndexStatus(), loadDocs()])
+      notify('忽略规则已保存，索引正在后台重建', 'ok')
+    } catch (error) { notify(errorMessage(error), 'err') }
+    finally { setRulesSaving(false) }
+  }
+
   // 索引后台构建期间轮询进度，建完自动变「已就绪」
   const indexBuilding = indexStatus?.building?.running ?? false
   useEffect(() => {
@@ -107,7 +159,7 @@ export default function KnowledgePage({ kbId, onSelectKb, notify, onAskQuestion 
   }, [kbId, indexBuilding])
 
   useEffect(() => { void loadBases() }, []) // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { void loadDocs(); void loadIndexStatus() }, [kbId]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { void loadDocs(); void loadIndexStatus(); void loadRules() }, [kbId]) // eslint-disable-line react-hooks/exhaustive-deps
 
   async function removeKb(kb: KnowledgeBase) {
     if (!window.confirm(`确定删除知识库「${kb.name}」及其全部文档吗？此操作不可恢复。`)) return
@@ -226,13 +278,30 @@ export default function KnowledgePage({ kbId, onSelectKb, notify, onAskQuestion 
 
   /* 文档列表分页：切换知识库时回到第 1 页并清空过滤 */
   const DOC_PAGE_SIZE = 50
-  useEffect(() => { setDocPage(1); setDocFilter('') }, [kbId])
-  const filteredDocs = docFilter.trim()
-    ? docs.filter((d) => d.name.toLowerCase().includes(docFilter.trim().toLowerCase()))
-    : docs
+  useEffect(() => { setDocPage(1); setDocFilter(''); setShowIgnored(true); setJumpPage('') }, [kbId])
+  const ignoredCount = docs.filter((d) => d.ignored).length
+  /** 当前搜索作用的文档基数：隐藏已忽略时不把它们算进去 */
+  const searchBaseCount = showIgnored ? docs.length : docs.length - ignoredCount
+  const filteredDocs = docs.filter((d) => {
+    if (!showIgnored && d.ignored) return false
+    return !docFilter.trim() || d.name.toLowerCase().includes(docFilter.trim().toLowerCase())
+  })
   const docPageCount = Math.max(1, Math.ceil(filteredDocs.length / DOC_PAGE_SIZE))
   const safeDocPage = Math.min(docPage, docPageCount)
   const pagedDocs = filteredDocs.slice((safeDocPage - 1) * DOC_PAGE_SIZE, safeDocPage * DOC_PAGE_SIZE)
+
+  /** 生成分页器要显示的页码：首尾必显，当前页附近展开，其余用省略号 */
+  function pageTokens(current: number, total: number): Array<number | '…'> {
+    if (total <= 7) return Array.from({ length: total }, (_, i) => i + 1)
+    const tokens: Array<number | '…'> = [1]
+    if (current > 3) tokens.push('…')
+    const start = Math.max(2, current - 1)
+    const end = Math.min(total - 1, current + 1)
+    for (let i = start; i <= end; i += 1) tokens.push(i)
+    if (current < total - 2) tokens.push('…')
+    tokens.push(total)
+    return tokens
+  }
 
   const guideText = isGithub
     ? '登录 GitHub 后，在下方选择一个仓库即可导入其代码与文档。'
@@ -439,6 +508,69 @@ export default function KnowledgePage({ kbId, onSelectKb, notify, onAskQuestion 
                 <IndexStatusBar status={indexStatus} busy={rebuilding} onRebuild={() => void rebuild()} compact />
               </div>
 
+              {/* 忽略规则：gitignore 风格，命中的文档不进检索索引 */}
+              <div className="mb-3 overflow-hidden rounded-lg border border-border/60 bg-card/30">
+                <button
+                  onClick={() => setRulesOpen((v) => !v)}
+                  className="flex w-full items-center gap-2 px-3.5 py-2.5 text-left transition-colors hover:bg-background/40"
+                >
+                  <ListFilter className="size-3.5 shrink-0 text-primary" />
+                  <span className="text-[11px] font-medium">忽略规则</span>
+                  {ignorePreview.length > 0 && (
+                    <Badge variant="outline" className="border-amber-500/40 text-[9px] text-amber-500/90">
+                      忽略 {ignorePreview.length} 个文档
+                    </Badge>
+                  )}
+                  {ignoreRules !== savedRules && (
+                    <span className="text-[9px] text-amber-500/90">未保存</span>
+                  )}
+                  <span className="ml-auto text-[10px] text-muted-foreground">{rulesOpen ? '收起' : '展开'}</span>
+                </button>
+                {rulesOpen && (
+                  <div className="border-t border-border/50 px-3.5 py-3">
+                    <p className="mb-2 text-[10px] leading-relaxed text-muted-foreground">
+                      每行一条 gitignore 风格规则，命中的文档在建索引时跳过、不参与检索问答（文档本身仍保留，可查看与删除）。
+                      支持 <code className="rounded bg-muted/60 px-1">*.log</code> 通配符、
+                      <code className="rounded bg-muted/60 px-1">src/generated/*.ts</code> 路径、
+                      <code className="rounded bg-muted/60 px-1">dist/</code> 目录、
+                      <code className="rounded bg-muted/60 px-1">!keep.ts</code> 反选；<code className="rounded bg-muted/60 px-1">#</code> 开头为注释。
+                    </p>
+                    <textarea
+                      value={ignoreRules}
+                      onChange={(e) => setIgnoreRules(e.target.value)}
+                      spellCheck={false}
+                      rows={5}
+                      placeholder={'# 示例：\n*.log\ntest_*.ts\nsrc/generated/*.ts\ndist/\n# !src/generated/keep.ts'}
+                      className="w-full resize-y rounded-md border border-border/70 bg-background/50 px-2.5 py-2 font-mono text-[11px] leading-relaxed text-foreground outline-none placeholder:text-muted-foreground/60 focus:border-primary/60"
+                    />
+                    {ignorePreview.length > 0 && (
+                      <div className="mt-2 rounded-md border border-amber-500/25 bg-amber-500/5 px-2.5 py-2">
+                        <div className="mb-1 text-[10px] font-medium text-amber-500/90">将忽略以下 {ignorePreview.length} 个文档：</div>
+                        <div className="flex flex-wrap gap-1">
+                          {ignorePreview.slice(0, 12).map((d) => (
+                            <span key={`${d.relPath || d.name}`} className="rounded bg-background/60 px-1.5 py-0.5 font-mono text-[9px] text-muted-foreground" title={d.relPath || d.name}>
+                              {d.relPath || d.name}
+                            </span>
+                          ))}
+                          {ignorePreview.length > 12 && (
+                            <span className="px-1 py-0.5 text-[9px] text-muted-foreground">… 等 {ignorePreview.length} 个</span>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                    <div className="mt-2 flex items-center gap-2">
+                      <Button size="sm" className="h-7 text-[11px]" onClick={() => void saveRules()} disabled={rulesSaving || ignoreRules === savedRules}>
+                        {rulesSaving ? <Loader2 className="size-3.5 animate-spin" /> : <Save className="size-3.5" />}
+                        保存并重建索引
+                      </Button>
+                      {ignoreRules !== savedRules && (
+                        <button onClick={() => { setIgnoreRules(savedRules); setIgnorePreview([]) }} className="text-[10px] text-muted-foreground hover:text-foreground">撤销修改</button>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+
               {/* 第 2 层：内容 —— 有文档看列表，没文档给「下一步」引导 */}
               <Card className="border-border/70 bg-card/40">
                 <CardContent className="p-4">
@@ -476,15 +608,24 @@ export default function KnowledgePage({ kbId, onSelectKb, notify, onAskQuestion 
                     </div>
                   ) : (
                     <div>
-                      {/* 文档多时先按名称过滤，再分页渲染，避免一次画几百行卡顿 */}
-                      {docs.length > 10 && (
-                        <div className="mb-2.5 flex items-center gap-2">
+                      {/* 文档多时先过滤，再分页渲染，避免一次画几百行卡顿 */}
+                      {(docs.length > 10 || ignoredCount > 0) && (
+                        <div className="mb-2.5 flex flex-wrap items-center gap-2">
                           <Input
                             value={docFilter}
                             onChange={(e) => { setDocFilter(e.target.value); setDocPage(1) }}
-                            placeholder={`在 ${docs.length} 个文档中搜索名称…`}
-                            className="h-8 flex-1 text-xs"
+                            placeholder={`在 ${searchBaseCount} 个文档中搜索名称…`}
+                            className="h-8 min-w-[160px] flex-1 text-xs"
                           />
+                          {ignoredCount > 0 && (
+                            <label className="flex shrink-0 cursor-pointer items-center gap-1.5 text-[10px] text-muted-foreground">
+                              <Switch
+                                checked={showIgnored}
+                                onCheckedChange={(v) => { setShowIgnored(v); setDocPage(1) }}
+                              />
+                              显示已忽略（{ignoredCount}）
+                            </label>
+                          )}
                           {docFilter && (
                             <button
                               onClick={() => { setDocFilter(''); setDocPage(1) }}
@@ -499,7 +640,10 @@ export default function KnowledgePage({ kbId, onSelectKb, notify, onAskQuestion 
                           return (
                             <div
                               key={doc.id}
-                              className="group flex items-center gap-3 rounded-lg border border-border/50 bg-background/40 px-3.5 py-2.5 transition-colors hover:border-border hover:bg-background/70"
+                              className={cn(
+                                'group flex items-center gap-3 rounded-lg border border-border/50 bg-background/40 px-3.5 py-2.5 transition-colors hover:border-border hover:bg-background/70',
+                                doc.ignored && 'opacity-60',
+                              )}
                             >
                               <div className={cn(
                                 'flex size-8 shrink-0 items-center justify-center rounded-md text-[10px] font-bold text-white',
@@ -511,10 +655,16 @@ export default function KnowledgePage({ kbId, onSelectKb, notify, onAskQuestion 
                                 <div className="flex items-center gap-1.5 truncate text-xs font-medium">
                                   <FileText className="size-3 shrink-0 text-muted-foreground" />
                                   <span className="truncate">{doc.name}</span>
+                                  {doc.ignored && (
+                                    <Badge variant="outline" className="h-4 shrink-0 gap-1 border-amber-500/40 px-1.5 text-[9px] font-normal text-amber-500/90">
+                                      <EyeOff className="size-2.5" />已忽略
+                                    </Badge>
+                                  )}
                                 </div>
                                 <div className="mt-0.5 text-[10px] text-muted-foreground">
                                   {doc.chunkCount} 个分块 · {(doc.size / 1024).toFixed(1)} KB
                                   {isLegacy && <span className="ml-1.5 text-amber-500/90">旧格式，不参与检索</span>}
+                                  {doc.ignored && <span className="ml-1.5 text-amber-500/90">命中忽略规则，不参与检索</span>}
                                 </div>
                               </div>
                               <button
@@ -528,26 +678,78 @@ export default function KnowledgePage({ kbId, onSelectKb, notify, onAskQuestion 
                         })}
                         {pagedDocs.length === 0 && (
                           <div className="rounded-lg border border-dashed border-border/70 px-4 py-6 text-center text-[11px] text-muted-foreground">
-                            没有匹配「{docFilter}」的文档
+                            {docFilter.trim()
+                              ? `没有匹配「${docFilter}」的文档`
+                              : !showIgnored && ignoredCount > 0
+                                ? '全部文档都被忽略了，打开上方「显示已忽略」即可查看'
+                                : '没有文档'}
                           </div>
                         )}
                       </div>
                       {filteredDocs.length > DOC_PAGE_SIZE && (
-                        <div className="mt-3 flex items-center justify-between border-t border-border/50 pt-2.5">
+                        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border/50 pt-2.5">
                           <span className="text-[10px] text-muted-foreground">
                             共 {filteredDocs.length} 个文档 · 第 {safeDocPage} / {docPageCount} 页
                           </span>
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex items-center gap-1">
                             <Button
-                              size="sm" variant="outline" className="h-7 text-[11px]"
+                              size="sm" variant="outline" className="h-7 px-2 text-[11px]"
+                              disabled={safeDocPage <= 1}
+                              onClick={() => setDocPage(1)}
+                            >首页</Button>
+                            <Button
+                              size="sm" variant="outline" className="h-7 px-2 text-[11px]"
                               disabled={safeDocPage <= 1}
                               onClick={() => setDocPage(safeDocPage - 1)}
                             >上一页</Button>
+                            {pageTokens(safeDocPage, docPageCount).map((tok, idx) =>
+                              tok === '…'
+                                ? <span key={`gap-${idx}`} className="px-1 text-[10px] text-muted-foreground">…</span>
+                                : (
+                                  <Button
+                                    key={tok}
+                                    size="sm"
+                                    variant={tok === safeDocPage ? 'default' : 'outline'}
+                                    className="h-7 min-w-7 px-1.5 text-[11px]"
+                                    onClick={() => setDocPage(tok)}
+                                  >{tok}</Button>
+                                ),
+                            )}
                             <Button
-                              size="sm" variant="outline" className="h-7 text-[11px]"
+                              size="sm" variant="outline" className="h-7 px-2 text-[11px]"
                               disabled={safeDocPage >= docPageCount}
                               onClick={() => setDocPage(safeDocPage + 1)}
                             >下一页</Button>
+                            <Button
+                              size="sm" variant="outline" className="h-7 px-2 text-[11px]"
+                              disabled={safeDocPage >= docPageCount}
+                              onClick={() => setDocPage(docPageCount)}
+                            >末页</Button>
+                            <span className="ml-1 flex items-center gap-1 text-[10px] text-muted-foreground">
+                              跳至
+                              <Input
+                                type="number"
+                                min={1}
+                                max={docPageCount}
+                                value={jumpPage}
+                                onChange={(e) => setJumpPage(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    const n = Number(jumpPage)
+                                    if (Number.isFinite(n) && n >= 1 && n <= docPageCount) { setDocPage(Math.floor(n)); setJumpPage('') }
+                                  }
+                                }}
+                                className="h-7 w-12 px-1.5 text-center text-[11px]"
+                              />
+                              页
+                              <button
+                                onClick={() => {
+                                  const n = Number(jumpPage)
+                                  if (Number.isFinite(n) && n >= 1 && n <= docPageCount) { setDocPage(Math.floor(n)); setJumpPage('') }
+                                }}
+                                className="text-[10px] text-primary hover:underline"
+                              >跳转</button>
+                            </span>
                           </div>
                         </div>
                       )}
