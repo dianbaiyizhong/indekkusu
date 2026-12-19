@@ -46,7 +46,7 @@ indekkusu/
 │       └── indekkusu.db           # 内置词典数据库（发布者维护，随包发布，只读）
 ├── scripts/
 │   ├── build-lexicon-db.mjs        # 由 tech-lexicon.ts 生成/升版本内置词典库
-│   └── crawl-lexicon.py            # 爬取 Wikipedia/GitHub/StackOverflow 技术词 + 品牌 Logo(base64)，覆盖生成新词典库
+│   └── crawl-lexicon.py            # 白名单采集命名实体（框架/开源项目/著名软件）+ 中文简介 + Logo(base64)，覆盖生成新词典库
 ├── build/
 │   ├── icon.ico                    # Windows 应用图标
 │   └── icon.png
@@ -117,7 +117,7 @@ indekkusu/
 - **`src/main/term-matcher.ts`**：`TermMatcher` 面向「从 SQLite 灌入大量词条」的场景，用首字符分桶 + 长度降序 + Set 查找做大小写不敏感、整词边界、最长优先的匹配，复杂度与词条总数无关，避免巨型正则；`search.ts` 的分词与 `terms.ts` 的出处重建共用。
 - **`src/main/terms.ts`**：`scanAll()` 用两本词典全部词条重建出处（不产生新词）、`documentPath()` 拼本地路径 / GitHub blob 链接、`buildGraph()` 组装三类节点二部图、`toDictionaryFile()` / `applyDictionaryFile()` 只导出/合并**用户词典** JSON。系统词典不再逐行同步，而是启动时整文件覆盖 lexicon 子库。
 - **`scripts/build-lexicon-db.mjs`**：按 `tech-lexicon.ts` 生成内置词典库。`npm run lexicon:build` 默认是**合并更新**（保留已有 id、note 与手工词），`--fresh` 从零重建；词表变化时带新版本号（`npm run lexicon:build -- 5`）。
-- **`scripts/crawl-lexicon.py`**：从互联网采集技术词并**覆盖生成一份全新的内置词典库**（不是增量合并）。数据源全部免 key：Wikipedia 英文技术分类页（词条+首段简介+中文别名）、GitHub 高星开源项目（项目名+描述+language/topics）、Stack Overflow 热门标签（tag wiki 简介）、**IT 软件名称**（软件专属 Wikipedia 分类 + 必采软件名清单，覆盖 Navicat / Adobe Photoshop / WebStorm 等商业与专有软件，统一归 `tool`，Wikipedia 无简介也入库）。同时给词条采集品牌 Logo：Simple Icons（SVG）→ Wikipedia pageimages 缩略图 → GitHub 组织头像 → 常见软件官网 favicon，下载后转 **base64 data URI** 存进 `terms.icon`，前端 `terms:list` 直接拿到并显示在术语页。请求带缓存/限速/重试，缓存在 `data/lexicon/.crawl-cache/`（图标在 `.crawl-cache/icons/`，默认缓存 30 天）。用法见「发布者：维护内置词典库」章节。
+- **`scripts/crawl-lexicon.py`**：**白名单驱动**采集并**覆盖生成一份全新的内置词典库**（不是增量合并）。词条只收命名实体——技术框架、开源项目、著名软件（Spring Boot / MyBatis / RxJS / Redis / Hadoop / Photoshop / IntelliJ IDEA……），**不收概念词**（分布式、布隆过滤器这类不再入库），也不抓随机高星 GitHub 仓库。白名单来自 `src/main/tech-lexicon.ts` 的 language/framework/database/middleware/infra/tool 六类（跳过 concept 类）+ 脚本顶部 `EXTRA_NAMES` 补充清单。简介一律中文，优先级：内置中文简介 → 中文维基百科首段 → en→zh 跨语言链接 → 分类中文模板兜底。Logo：Simple Icons（SVG）→ Wikipedia pageimages 缩略图，旧库已有图标按词复用，下载后转 **base64 data URI** 存进 `terms.icon`。请求带缓存/限速/重试，缓存在 `data/lexicon/.crawl-cache/`（图标在 `.crawl-cache/icons/`）。用法见「发布者：维护内置词典库」章节。
 - **`src/lib/ime.ts`**：`useImeGuard()` 统一处理输入法组合态与 Enter 快捷键的冲突。
 - **`src/renderer/components/search/SearchLab.tsx`**：`IndexStatusBar`（文档数/分块数/索引就绪态/分词与检索选项/重建）、`SearchHitList`（排名、相关度分数条、文档与段落、关键词高亮）、`SearchLab`（试搜面板 + 无命中诊断 + 一键去提问）。
 - **`src/renderer/components/pages/ChatPage.tsx`**：AI Elements 组件拼装消息区与输入区；临时消息占位 + chunk 累加实现打字机效果；`AgentTimeline` 展示检索统计与可折叠工具卡；`Sources` 折叠查看引用原文；输入框旁「检索预览」在发送前调用与问答相同的 `search:query` 展示命中；选择器状态写入会话配置，切换会话自动还原。
@@ -142,6 +142,8 @@ npm run dev:electron
 
 > 首次运行 `npm install` 时若 npm 缓存报权限冲突，可加 `--cache /tmp/npm-cache-indekkusu`。
 
+> `dist-electron/` 是主进程 TypeScript 的编译产物（`tsc -p tsconfig.node.json`），未提交到仓库，`Electron` 主入口 `dist-electron/main/index.js` 依赖它。`npm run dev` / `npm run dev:electron` 会通过 `predev` / `predev:electron` 钩子自动编译生成，换电脑首次启动无需手动处理；若单独用 `npm run dev:vite` 则只起前端、不依赖它。打包走 `npm run build`（内含 `tsc -p tsconfig.node.json && vite build`）。
+
 使用顺序：
 1. 「模型配置」→ 选预设（如 DeepSeek）→ 填 API Key → 保存并启用。
 2. 「知识库」→ 点「新建知识库」按三步向导完成（选择来源 → 配置信息 → 导入内容）。导入后主区会出现 **MiniSearch 索引状态条**（文档数 / 分块数 / 就绪态 / 重建按钮）；想验证检索效果，切到「**检索测试**」输入关键词看命中片段与分数，命中后可点「用此问题提问」直接跳到对话页。
@@ -164,7 +166,7 @@ npm run dev:electron
 4. **问答**：`chat:ask` → `runAgent()` → `collectHits()` 对会话选中的每个知识库各取 top-5 → 按分数合并取 top-8 → `buildRagPrompt()` 以 `[1][2]…` 编号注入模型上下文 → 流式回答 → 引用与运行事件落库。前端 `AgentTimeline` 显示「检索 N 个知识库 / 命中 N 个相关片段 / 各库命中数」，`Sources` 展示引用原文与分数。
 5. **发送前预览**：对话页「检索预览」调用的是**同一个 `search:query`**，把上述第 4 步会用到的片段提前摊开给你看，确认无误再发送。未选知识库或没命中时会明确提示「模型将基于自身知识回答」。
 
-**【术语字典 · 分词表 · 出处地图】**（左侧导航「术语词典」）：
+**【术语字典 · 分词表 · 出处地图】**（左侧导航「知识图谱」）：
 
 需求是把知识库里的技术词、软件词（Hadoop / Java / WebStorm / MySQL …）维护成一张分词表，每个词带出处文档地址与路径，并做成可查的地图。当前**只有两种维护方式**：发布者维护工程内的内置词典数据库并随版本发布，以及用户在界面上维护自己那本用户词典；**不做自动发现**。
 
@@ -201,7 +203,7 @@ npm run dev:electron
 | Windows | `%APPDATA%\indekkusu\indekkusu.db`（打包版可能是 `%APPDATA%\Indekkusu\...`） |
 | Linux | `~/.config/indekkusu/indekkusu.db` |
 
-**最省事的定位方式**：术语词典页右上角「**数据文件**」按钮会直接在访达 / 资源管理器里选中**用户数据库** `indekkusu.db`；说明条里也显示完整路径并带「复制」按钮。词典运行时副本在同目录的 `lexicon/` 子文件夹，每次启动都会被覆盖，改它没有意义。
+**最省事的定位方式**：知识图谱页右上角「**数据文件**」按钮会直接在访达 / 资源管理器里选中**用户数据库** `indekkusu.db`；说明条里也显示完整路径并带「复制」按钮。词典运行时副本在同目录的 `lexicon/` 子文件夹，每次启动都会被覆盖，改它没有意义。
 
 **每次启动发生什么**：`initDb()` 先把发布源 `data/lexicon/indekkusu.db` 整文件复制到 `userData/lexicon/indekkusu.db`（同版本也覆盖），再打开用户库；随后把旧版残留在用户库里的 `dictionary='system'` 行清掉，出处 `term_id` 迁到 `sys:<term>`。系统词条从 `lexicon/` 子库读、用户词条从用户库读，在应用层合并。这样**内置词典永远是发布者内置的那一份**，而知识库 / 会话 / 用户词典所在的**用户库不会被覆盖**。
 
@@ -215,30 +217,24 @@ npm run lexicon:build -- 5   # 5 是新版本号，必须升号
 ```
 脚本**合并更新** `data/lexicon/indekkusu.db`（已有 id、note 与手工词保留），把版本写进 `meta.version`；`--fresh` 才从零重建。直接 `sqlite3` 改库也行，但要手动升 `meta.version`。
 
-**B. 网络采集路线（一次重搞一份新库）**——从 Wikipedia / GitHub / Stack Overflow 采集技术词及简介与 Logo，覆盖生成新库（旧库先备份为 `indekkusu.db.bak`）：
+**B. 网络采集路线（白名单重搞一份新库）**——只收命名实体（技术框架 / 开源项目 / 著名软件），中文简介 + Logo，覆盖生成新库（旧库备份为 `indekkusu.db.bak`）：
 
-> 建议手动跑，终端能实时看到进度：`[start]` 本次配置 → 各数据源采集量 → `[icons] 进度 x/y` → `[write]` 落库结果。
+> 建议手动跑，终端能实时看到进度：`[start]` → `[whitelist]` 白名单量 → `[note]` 中文简介命中 → `[icons] 进度 x/y` → `[write]` 落库结果。
 > 日志走 stderr，别用 `| tail` 之类管道包住（中途会什么都看不到）；想留档用 `npm run lexicon:crawl 2>&1 | tee crawl.log`。
 
 ```bash
 pip3 install requests
-npm run lexicon:crawl                          # 默认：wiki 3000 + github 1000 + SO 2000 + 软件 1500 + 中文别名 + 图标
-npm run lexicon:crawl -- --dry-run             # 先预览采集量与分类分布，不写库
-npm run lexicon:crawl -- --max-wiki 5000 --min-stars 500   # 调大/放宽采集范围
-npm run lexicon:crawl -- --sources github,stackoverflow    # 指定数据源
-npm run lexicon:crawl -- --sources software               # 只补采 IT 软件名称（其余词从旧库保留）
-npm run lexicon:crawl -- --max-software 3000              # 调大软件名配额
-npm run lexicon:crawl -- --no-zh --no-cache                # 不采中文别名 / 禁用缓存
-npm run lexicon:crawl -- --no-icons                        # 跳过图标下载（旧库已有 logo 仍保留）
-npm run lexicon:crawl -- --icon-limit 20000 --icon-wiki-limit 20000 --icon-max-bytes 30000
-# ↑ 全量跑图标（不截断候选、放宽单图体积），实测覆盖率 38.5%（3000/7788），库约 25MB
-npm run lexicon:crawl -- --icon-size 64                    # 缩略图 64px
+npm run lexicon:crawl                          # 默认：白名单命名实体 + 中文简介 + 图标（复用旧库已有图标）
+npm run lexicon:crawl -- --dry-run             # 先预览词条数/分类分布/简介样例，不写库、不下载图标
+npm run lexicon:crawl -- --no-icons            # 跳过新图标下载（旧库已有 logo 仍按词复用）
+npm run lexicon:crawl -- --icon-limit 5000     # 附图标的词条上限（默认 3000）
+npm run lexicon:crawl -- --icon-size 64        # 缩略图边长（默认 96）
+npm run lexicon:crawl -- --no-cache            # 禁用缓存
+npm run lexicon:crawl -- --version 12          # 手动指定版本号（默认在现有版本上 +1）
 ```
-依赖只有 `requests`，其余是标准库。可选环境变量 `GITHUB_TOKEN`（提高 GitHub API 限额）。采集结果：旧库词条作为基础保留精确分类、同名基础词用网络简介替换占位说明、新词按关键词启发式归类。请求带缓存（1 天）/限速/重试，缓存在 `data/lexicon/.crawl-cache/`（已 gitignore，可删）。**注意这是覆盖生成**：发布者直接写在旧 `.db` 里的手工词若不在词表里会被丢弃（库已备份，可从中找回）；版本号默认自动 +1。也可 `--version 6` 手动指定。之后随包发布，应用启动时覆盖到用户目录。
+依赖只有 `requests`，其余是标准库。词条来自 `src/main/tech-lexicon.ts` 六类白名单 + 脚本顶部 `EXTRA_NAMES`（补充的著名软件）；不收 concept 类概念词，也不抓随机 GitHub 仓库。简介一律中文：内置中文简介 → 中文维基百科 → en→zh 跨语言链接 → 分类中文模板兜底。请求带缓存/限速/重试，缓存在 `data/lexicon/.crawl-cache/`（已 gitignore，可删）。**注意这是覆盖生成**：不在白名单里的旧手工词会被丢弃（库已备份为 `.db.bak`，可从中找回）；版本号默认自动 +1，也可 `--version` 指定。之后随包发布，应用启动时覆盖到用户目录。
 
-图标采集优先级：Simple Icons 目录按标题/别名匹配 → 从 jsDelivr 上的 npm 包取彩色 SVG（比 `cdn.simpleicons.org` 稳定）；未命中的 Wikipedia 词条用 `pageimages` 缩略图（处理重定向，`Photoshop → Adobe Photoshop` 也能命中）、GitHub 项目用组织头像（`s=<icon-size>`）；最后用 `SOFTWARE_ICON_DOMAINS` 里的官网域名走 DuckDuckGo favicon 兜底。Simple Icons 用官方 slug 规则（`.` → `dot`、`#` → `sharp`、`+` → `plus`，如 `Next.js` → `nextdotjs.svg`），Wikipedia 缩略图标题与词条展示名做归一化回查（消歧后缀/大小写/空格差异也能命中），且按**标题**复用历史 `pageimages` 缓存，重复跑不再重复请求。下载并发 8、单图上限 12000 字节（默认 `--icon-max-bytes`，放宽到 30000 能救回大量 96px PNG，代价是库变大）、格式支持 `svg+xml|png|jpeg|gif|webp|x-icon`，只给前 `--icon-limit`（默认 3000）个词附图标、**软件名优先**；旧库已有图标的行直接沿用、不重复下载。连写别名（`adobephotoshop`）与中文别名会自动继承主词图标。`pageimages` 命中率低但请求贵（50 标题/次、易被限流），默认只查前 `--icon-wiki-limit`（800）个高价值标题且软件名优先，可调大。相关参数还有 `--icon-workers` / `--icon-timeout` / `--icon-max-bytes` / `--icon-cache-ttl`。图标缓存在 `data/lexicon/.crawl-cache/icons/`，删掉后下次重跑会重新下载。前端术语词典页的词条表与出处详情直接渲染这些 logo，顶部「词条图标」统计与「只看有图标」筛选可快速核对覆盖情况；未采集到时显示类别首字母兜底。
-
-IT 软件名的两个清单在脚本顶部：`SOFTWARE_WIKI_CATEGORIES`（25 个软件专属 Wikipedia 分类，如专有软件/免费软件/图形编辑器/IDE/浏览器/办公套件）、`SOFTWARE_SEED_TITLES`（约 100 个必采软件名，含 Navicat、Adobe Photoshop、WebStorm、DBeaver 等分类页容易漏掉的商业软件）。想加软件直接往 `SOFTWARE_SEED_TITLES` 里补精确 Wikipedia 标题即可，标题里的 `(software)` 之类消歧后缀会自动从匹配词里剥掉、展示名和图标查找仍用原完整标题。
+想加/减词条或修正中文简介：词条白名单改 `src/main/tech-lexicon.ts`（对应分类的 `core`/`extra` 数组）或脚本顶部 `EXTRA_NAMES`；想让某个词一定有高质量中文介绍，在脚本顶部 `CURATED_ZH_NOTES` 里按规范小写词补一条；中文维基没有对应条目的词自动用分类中文模板兜底（`X 是一款常用的开发框架。`）。图标沿用旧库按词复用，未命中的走 Simple Icons → Wikipedia `pageimages` 缩略图（含重定向处理），下载后转 base64 存 `terms.icon`。
 
 两种路线生成的库表结构一致：
 ```sql
@@ -473,10 +469,10 @@ npm run dist
 | 术语页渲染图谱时卡住然后闪退 | 已修复：同一类根因。用户库出处实测 37.8 万条，`terms:graph` 整图（含 base64 图标节点 + 上万连线）一次性返回直接撑崩 ValueSerializer。现在主进程构建后只回 token 元信息，渲染层按 384KB 预算分块拉取 nodes/links；同时 `buildGraph` 按**词频优先**截断出处边到 8000 条、文档节点封顶 1000（界面琥珀提示），全量出处改为 SQL 聚合统计 + 截断 20000 行分块下发，词条详情按需查单词条。探针实测：37.8 万出处全流程 6s、单块峰值 ≤212KB、真实 UI 渲染正常零崩溃 |
 | 系统词典升级会覆盖我自己加的词吗 | 不会。`terms` 表用 `dictionary='system'|'user'` 物理分开，升级只读写 system 行；同名词也允许两本各存一份（唯一键 `(dictionary, term)`）。自己的词请放用户词典或用「补录词条」 |
 | 直接从 SQLite 灌词后检索没变化 | 行需包含 `dictionary`（`system`/`user`）、`term`（小写）、`label`、`category`、`note`、`created_at`、`updated_at`，唯一键 `(dictionary, term)`；灌完点一次「重建出处」让索引失效重建，下一次检索即生效。全部词条都参与分词，没有启用开关 |
-| 数据文件在哪 / 用外部工具改了没生效 | 术语词典页点「数据文件」直接定位，说明条可复制完整路径。必须**退出应用再改**：`sql.js` 每次写操作都会把内存态整文件覆盖写回。改完重启并点「重建出处」（详见上文「SQLite 数据文件在哪里」） |
+| 数据文件在哪 / 用外部工具改了没生效 | 知识图谱页点「数据文件」直接定位，说明条可复制完整路径。必须**退出应用再改**：`sql.js` 每次写操作都会把内存态整文件覆盖写回。改完重启并点「重建出处」（详见上文「SQLite 数据文件在哪里」） |
 | 为什么系统词典不能编辑/删除 | 系统词典由应用版本同步维护，避免升级时被覆盖或产生歧义；要加自己的词请切到「用户词典」，用「补录词条」或导入 JSON |
-| 词条 Logo 为什么有的不显示 | Logo 是发布者跑 `npm run lexicon:crawl` 时采集并存进内置库的，未命中的词显示类别首字母。发布者可加大 `--icon-limit` / `--icon-wiki-limit` / `--icon-max-bytes` 全量重跑（实测约 38.5% 覆盖率，剩下的多是抽象概念词本身没有 logo）；用户词典的词不自动采图标 |
-| Navicat / Photoshop 这类软件名怎么补 | 新数据源 `software` 已默认开启，会采软件专属 Wikipedia 分类 + `SOFTWARE_SEED_TITLES` 必采清单，统一归到 `tool` 并优先配 logo；只想补软件用 `--sources software`，要更多用 `--max-software 3000` |
+| 词条 Logo 为什么有的不显示 | Logo 是发布者跑 `npm run lexicon:crawl` 时采集并存进内置库的，未命中的词显示类别首字母。发布者可加大 `--icon-limit` / `--icon-max-bytes` 重跑；旧库已有图标会按词复用，用户词典的词不自动采图标 |
+| Navicat / Photoshop 这类软件名怎么补 | 词表是白名单驱动的：加到 `src/main/tech-lexicon.ts` 对应分类的 `extra` 或脚本顶部 `EXTRA_NAMES` 再重跑爬虫即可；中文简介在 `CURATED_ZH_NOTES` 里补一条能确保高质量介绍，否则自动走中文维基或分类中文模板兜底 |
 | 出处路径显示为文档名而不是完整路径 | 手动上传的知识库没有目录来源，`documentPath()` 会退化为文档名；本地目录 / 工程文档 / GitHub 来源分别给出本地绝对路径与 blob 链接 |
 | 模型报 401 / 404 | 检查 Base URL 是否以 `/v1` 结尾（DeepSeek/OpenAI）；Ollama 用 `http://localhost:11434/v1` |
 | 检索不到中文 / 问答没有引用 | 先到「知识库 → 检索测试」看分块数是否大于 0、试搜是否命中；中文按 2-gram 切分，尽量用文档中出现过的连续词。增删文档会自动失效并后台重建索引，状态条会显示构建进度；发送前也可用对话页「检索预览」确认。**注意：索引没建完时是部分检索结果**，问答状态里会标注「索引构建中 x%，本次为部分检索结果」 |

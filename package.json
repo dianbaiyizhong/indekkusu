@@ -5,6 +5,7 @@
   "description": "本地知识库 AI 智能体桌面应用 - Electron + React + shadcn/ui",
   "main": "dist-electron/main/index.js",
   "scripts": {
+    "postinstall": "node scripts/patch-electron-plist.mjs",
     "predev": "tsc -p tsconfig.node.json",
     "dev": "concurrently -k -n vite,electron -c cyan,green \"npm:dev:vite\" \"npm:dev:electron\"",
     "dev:vite": "vite",
