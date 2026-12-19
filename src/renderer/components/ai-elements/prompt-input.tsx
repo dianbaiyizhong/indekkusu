@@ -66,7 +66,7 @@ export function PromptInputSubmit({ disabled, loading, className }: { disabled?:
       type="submit"
       disabled={disabled}
       className={cn(
-        'flex size-9 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground shadow-lg shadow-primary/25 transition-all hover:bg-primary/90 disabled:pointer-events-none disabled:opacity-40',
+        'flex size-9 shrink-0 items-center justify-center rounded-xl bg-primary/70 text-primary-foreground shadow-lg shadow-primary/25 transition-all hover:bg-primary/85 disabled:pointer-events-none disabled:opacity-40',
         className,
       )}
     >

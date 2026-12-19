@@ -128,7 +128,7 @@ export default function App() {
         {toast && (
           <div
             className={cn(
-              'fixed bottom-6 left-1/2 z-50 flex -translate-x-1/2 items-center gap-2 rounded-lg border px-4 py-2.5 text-xs font-medium shadow-2xl backdrop-blur-xl animate-in fade-in slide-in-from-bottom-3',
+              'fixed top-6 left-1/2 z-50 flex -translate-x-1/2 items-center gap-2 rounded-lg border px-4 py-2.5 text-xs font-medium shadow-2xl backdrop-blur-xl animate-in fade-in slide-in-from-top-3',
               toast.kind === 'err'
                 ? 'border-destructive/40 bg-destructive/15 text-destructive'
                 : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300',

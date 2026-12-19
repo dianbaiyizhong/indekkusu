@@ -5,6 +5,7 @@ import {
   FolderOpen, MousePointerClick, Sparkles, GitBranch, GitFork, Cloud, Check, ListFilter, Save, EyeOff,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { fileIconUrl } from '@/lib/file-icons'
 import { Button } from '@/renderer/components/ui/button'
 import { Input } from '@/renderer/components/ui/input'
 import { Badge } from '@/renderer/components/ui/badge'
@@ -333,7 +334,7 @@ export default function KnowledgePage({ kbId, onSelectKb, notify, onAskQuestion 
             </p>
           </div>
 
-          <Button className="mb-4 w-full justify-center text-xs" onClick={() => setWizardOpen(true)}>
+          <Button className="mb-4 w-full justify-center text-xs bg-primary/70 hover:bg-primary/85" onClick={() => setWizardOpen(true)}>
             <Plus className="size-4" />新建知识库
           </Button>
 
@@ -484,7 +485,7 @@ export default function KnowledgePage({ kbId, onSelectKb, notify, onAskQuestion 
               <LibraryBig className="size-8 text-muted-foreground/50" />
               <div className="mt-3 text-xs font-medium">尚未选择知识库</div>
               <div className="mt-1 text-[11px] text-muted-foreground">从左侧选择一个，或新建一个知识库开始</div>
-              <Button size="sm" className="mt-4 text-[11px]" onClick={() => setWizardOpen(true)}>
+              <Button size="sm" className="mt-4 text-[11px] bg-primary/70 hover:bg-primary/85" onClick={() => setWizardOpen(true)}>
                 <Plus className="size-3.5" />新建知识库
               </Button>
             </div>
@@ -647,6 +648,7 @@ export default function KnowledgePage({ kbId, onSelectKb, notify, onAskQuestion 
                       <div className="space-y-2">
                         {pagedDocs.map((doc) => {
                           const isLegacy = !INDEXABLE_DOC_TYPES.has(doc.type)
+                          const docIcon = fileIconUrl(doc.name)
                           return (
                             <div
                               key={doc.id}
@@ -655,12 +657,18 @@ export default function KnowledgePage({ kbId, onSelectKb, notify, onAskQuestion 
                                 doc.ignored && 'opacity-60',
                               )}
                             >
-                              <div className={cn(
-                                'flex size-8 shrink-0 items-center justify-center rounded-md text-[10px] font-bold text-white',
-                                doc.type === 'docx' ? 'bg-blue-600' : isLegacy ? 'bg-emerald-600' : 'bg-violet-600',
-                              )}>
-                                {doc.type === 'docx' ? 'W' : isLegacy ? 'C' : 'M'}
-                              </div>
+                              {docIcon ? (
+                                <div className="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted/40">
+                                  <img src={docIcon} alt="" draggable={false} className="size-5" />
+                                </div>
+                              ) : (
+                                <div className={cn(
+                                  'flex size-8 shrink-0 items-center justify-center rounded-md text-[10px] font-bold text-white',
+                                  doc.type === 'docx' ? 'bg-blue-600' : isLegacy ? 'bg-emerald-600' : 'bg-violet-600',
+                                )}>
+                                  {doc.type === 'docx' ? 'W' : isLegacy ? 'C' : 'M'}
+                                </div>
+                              )}
                               <div className="min-w-0 flex-1">
                                 <div className="flex items-center gap-1.5 truncate text-xs font-medium">
                                   <FileText className="size-3 shrink-0 text-muted-foreground" />
