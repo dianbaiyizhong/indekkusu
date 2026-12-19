@@ -1,21 +1,27 @@
 ; 自定义 NSIS 安装脚本
-; 目的：让桌面/开始菜单快捷方式(.lnk)使用独立的 app.ico 作为图标，
-;       而不是默认从 exe 的资源里取（Windows 对 exe 内嵌 PNG 图标缓存有兼容性问题，
-;       会显示成默认空白图标）。customInstall 在 addDesktopLink 之后执行，可安全覆盖。
+; 目的：让桌面/开始菜单快捷方式(.lnk)使用独立的 app.ico 作为图标。
+;
+; 【关键】app.ico 由 electron-builder.yml 的 extraResources 打包，
+; extraResources 一律落到安装目录的 resources\ 子目录下，
+; 所以安装后的真实路径是 $INSTDIR\resources\app.ico（不是 $INSTDIR\app.ico）。
+; 之前写成 $INSTDIR\app.ico 时，.lnk 的图标位置指向不存在的文件，
+; Windows 只能显示默认图标——这是桌面图标一直是默认图标的真正原因。
 
 !macro customInstall
-  ; INSTALL_REGISTRY_KEY / SHORTCUT_NAME 由 electron-builder 定义
-  ; ${APP_EXECUTABLE_FILENAME} 是主程序 exe 名
+  ; 优先用独立 ico；文件缺失时兜底退回 exe 内嵌图标（electron-builder 默认行为）
+  StrCpy $1 "$appExe"
+  IfFileExists "$INSTDIR\resources\app.ico" 0 +2
+    StrCpy $1 "$INSTDIR\resources\app.ico"
 
-  ; 桌面快捷方式：显式指定图标文件 $INSTDIR\app.ico
-  CreateShortCut "$DESKTOP\${SHORTCUT_NAME}.lnk" "$INSTDIR\${APP_EXECUTABLE_FILENAME}" "" "$INSTDIR\app.ico" 0 "" "" "${APP_DESCRIPTION}"
+  ; 桌面快捷方式
+  CreateShortCut "$DESKTOP\${SHORTCUT_NAME}.lnk" "$appExe" "" "$1" 0 "" "" "${APP_DESCRIPTION}"
   ClearErrors
 
-  ; 开始菜单快捷方式：同样指定独立图标
+  ; 开始菜单快捷方式
   !ifdef MENU_FILENAME
-    CreateShortCut "$SMPROGRAMS\${MENU_FILENAME}\${SHORTCUT_NAME}.lnk" "$INSTDIR\${APP_EXECUTABLE_FILENAME}" "" "$INSTDIR\app.ico" 0 "" "" "${APP_DESCRIPTION}"
+    CreateShortCut "$SMPROGRAMS\${MENU_FILENAME}\${SHORTCUT_NAME}.lnk" "$appExe" "" "$1" 0 "" "" "${APP_DESCRIPTION}"
   !else
-    CreateShortCut "$SMPROGRAMS\${SHORTCUT_NAME}.lnk" "$INSTDIR\${APP_EXECUTABLE_FILENAME}" "" "$INSTDIR\app.ico" 0 "" "" "${APP_DESCRIPTION}"
+    CreateShortCut "$SMPROGRAMS\${SHORTCUT_NAME}.lnk" "$appExe" "" "$1" 0 "" "" "${APP_DESCRIPTION}"
   !endif
   ClearErrors
 
