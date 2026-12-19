@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Palette, Sun, Moon, Droplets, Check } from 'lucide-react'
+import { Palette, Sun, Moon, Droplets, Check, Square } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Label } from '@/renderer/components/ui/label'
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/renderer/components/ui/card'
@@ -8,6 +8,7 @@ import { api, errorMessage, unwrap } from '../../api'
 export default function AppearancePage({ notify }: { notify: (msg: string, kind?: 'ok' | 'err') => void }) {
   const [theme, setTheme] = useState<'dark' | 'light'>('dark')
   const [opacity, setOpacity] = useState(0.8)
+  const [cardOpacity, setCardOpacity] = useState<number | null>(null)
 
   useEffect(() => {
     void api.window.getTheme().then((r) => { if (r.ok && r.data) setTheme(r.data) })
@@ -15,6 +16,12 @@ export default function AppearancePage({ notify }: { notify: (msg: string, kind?
       if (r.ok && r.data !== undefined) {
         setOpacity(r.data)
         document.documentElement.style.setProperty('--backdrop-opacity', String(r.data))
+      }
+    })
+    void api.window.getCardOpacity().then((r) => {
+      if (r.ok && r.data !== undefined) {
+        setCardOpacity(r.data)
+        if (r.data !== null) document.documentElement.style.setProperty('--surface-alpha', String(r.data))
       }
     })
   }, [])
@@ -39,6 +46,31 @@ export default function AppearancePage({ notify }: { notify: (msg: string, kind?
       const applied = unwrap(await api.window.setOpacity(value))
       setOpacity(applied)
       document.documentElement.style.setProperty('--backdrop-opacity', String(applied))
+    } catch (error) {
+      notify(errorMessage(error), 'err')
+    }
+  }
+
+  /** 卡片透明度：显式值覆盖 CSS 派生；传 null 回到「跟随窗口」 */
+  async function changeCardOpacity(value: number | null) {
+    setCardOpacity(value)
+    if (value === null) {
+      document.documentElement.style.removeProperty('--surface-alpha')
+      try { localStorage.removeItem('indekkusu-card-opacity') } catch { /* 忽略 */ }
+    } else {
+      document.documentElement.style.setProperty('--surface-alpha', String(value))
+      try { localStorage.setItem('indekkusu-card-opacity', String(value)) } catch { /* 忽略 */ }
+    }
+    try {
+      const applied = unwrap(await api.window.setCardOpacity(value))
+      setCardOpacity(applied)
+      if (applied === null) {
+        document.documentElement.style.removeProperty('--surface-alpha')
+        try { localStorage.removeItem('indekkusu-card-opacity') } catch { /* 忽略 */ }
+      } else {
+        document.documentElement.style.setProperty('--surface-alpha', String(applied))
+        try { localStorage.setItem('indekkusu-card-opacity', String(applied)) } catch { /* 忽略 */ }
+      }
     } catch (error) {
       notify(errorMessage(error), 'err')
     }
@@ -118,6 +150,51 @@ export default function AppearancePage({ notify }: { notify: (msg: string, kind?
               </div>
               <p className="mt-1.5 text-[10px] leading-relaxed text-muted-foreground">
                 背景、顶部标题栏、左侧导航栏与卡片底色统一随此值变化；文字与按钮始终保持清晰。低于 6% 时遮罩托不住文字，故设此下限。
+              </p>
+            </div>
+
+            {/* 卡片透明度滑块：null = 跟随窗口（背景与菜单栏的中点） */}
+            <div>
+              <div className="mb-2 flex items-center justify-between">
+                <Label className="flex items-center gap-1.5 text-xs">
+                  <Square className="size-3.5 text-primary" />卡片透明度
+                </Label>
+                <div className="flex items-center gap-1.5">
+                  {cardOpacity === null ? (
+                    <span className="rounded-md bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">跟随窗口</span>
+                  ) : (
+                    <>
+                      <span className="rounded-md bg-primary/10 px-2 py-0.5 text-[11px] font-medium tabular-nums text-primary">
+                        {Math.round(cardOpacity * 100)}%
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void changeCardOpacity(null)}
+                        className="rounded-md border border-border/60 px-1.5 py-0.5 text-[10px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                        aria-label="恢复跟随窗口"
+                      >
+                        跟随窗口
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+              <input
+                type="range"
+                min={6}
+                max={100}
+                step={1}
+                value={Math.round((cardOpacity ?? opacity + (1 - opacity) * 0.125) * 100)}
+                onChange={(e) => void changeCardOpacity(Number(e.target.value) / 100)}
+                className="opacity-range w-full cursor-pointer"
+                aria-label="卡片透明度"
+              />
+              <div className="mt-1 flex justify-between text-[10px] text-muted-foreground">
+                <span>6%（最大透出）</span>
+                <span>100%（不透明）</span>
+              </div>
+              <p className="mt-1.5 text-[10px] leading-relaxed text-muted-foreground">
+                只调整卡片/面板底色的浓度；未手动调整时自动取「窗口背景与菜单栏」的中间值跟随窗口变化。
               </p>
             </div>
           </CardContent>

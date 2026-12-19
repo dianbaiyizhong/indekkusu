@@ -99,6 +99,9 @@ interface ElectronApi {
     setTheme: (theme: 'dark' | 'light') => Promise<IpcResult<string>>
     getOpacity: () => Promise<IpcResult<number>>
     setOpacity: (value: number) => Promise<IpcResult<number>>
+    /** null = 跟随窗口透明度 */
+    getCardOpacity: () => Promise<IpcResult<number | null>>
+    setCardOpacity: (value: number | null) => Promise<IpcResult<number | null>>
   }
   models: {
     list: () => Promise<IpcResult<ModelConfig[]>>

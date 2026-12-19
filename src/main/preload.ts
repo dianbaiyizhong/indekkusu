@@ -19,6 +19,8 @@ const api = {
     setTheme: (theme: 'dark' | 'light') => invoke('appearance:theme:set', theme),
     getOpacity: () => invoke('window:opacity:get'),
     setOpacity: (value: number) => invoke('window:opacity:set', value),
+    getCardOpacity: () => invoke('window:cardOpacity:get'),
+    setCardOpacity: (value: number | null) => invoke('window:cardOpacity:set', value),
   },
   models: {
     list: () => invoke('models:list'),

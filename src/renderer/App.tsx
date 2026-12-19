@@ -51,6 +51,12 @@ export default function App() {
         try { localStorage.setItem('indekkusu-opacity-v2', String(result.data)) } catch { /* 忽略 */ }
       }
     })
+    // 卡片透明度：显式值直接覆盖 CSS 派生（null = 跟随窗口，不动变量）
+    void api.window.getCardOpacity().then((result) => {
+      if (result.ok && result.data !== undefined && result.data !== null) {
+        document.documentElement.style.setProperty('--surface-alpha', String(result.data))
+      }
+    })
   }, [])
 
   useEffect(() => {

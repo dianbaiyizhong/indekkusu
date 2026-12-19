@@ -49,3 +49,28 @@ export function applyOpacity(value: number): number {
   setSetting(OPACITY_KEY, String(next))
   return next
 }
+
+/** 卡片透明度（v2）：null = 跟随窗口（渲染层按「背景与菜单栏中点」派生） */
+export const CARD_OPACITY_KEY = 'cardOpacityV2'
+
+/**
+ * 读取卡片透明度；未显式设置（或存了空串）返回 null，表示「跟随窗口」。
+ * 渲染层在 null 时用派生公式 o+(1-o)*0.125（背景与菜单栏的中点）。
+ */
+export function readCardOpacity(): number | null {
+  const saved = getSetting(CARD_OPACITY_KEY)
+  if (saved === null || saved === '') return null
+  const v = Number(saved)
+  return Number.isFinite(v) ? clampOpacity(v) : null
+}
+
+/** 持久化卡片透明度；传 null 清除显式值（回到跟随窗口） */
+export function applyCardOpacity(value: number | null): number | null {
+  if (value === null) {
+    setSetting(CARD_OPACITY_KEY, '')
+    return null
+  }
+  const next = clampOpacity(value)
+  setSetting(CARD_OPACITY_KEY, String(next))
+  return next
+}

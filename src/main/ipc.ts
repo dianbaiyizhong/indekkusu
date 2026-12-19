@@ -12,7 +12,8 @@ import { runAgent } from './agent'
 import { scanInstalledApps } from './apps'
 import { analyzeBatch, isAnalyzing, stopAnalysis } from './app-analyzer'
 import { clearIconCache, collectIcons, collectUsage } from './app-usage'
-import { applyOpacity, applyTheme, readOpacity, readTheme, type ThemeChoice } from './appearance'
+import { applyOpacity, applyTheme, readOpacity, readTheme, type ThemeChoice, readCardOpacity, applyCardOpacity
+} from './appearance'
 import { importSkillFromGitHub, importSkillFromPath } from './skill-package'
 import { buildKbSkillPackage, previewKbSkill } from './kb-skill'
 import * as github from './github'
@@ -153,6 +154,14 @@ export function registerIpc(): void {
   ipcMain.handle('window:opacity:set', (_e, value: number) => {
     try {
       return ok(applyOpacity(value))
+    } catch (error) {
+      return fail(error)
+    }
+  })
+  ipcMain.handle('window:cardOpacity:get', () => ok(readCardOpacity()))
+  ipcMain.handle('window:cardOpacity:set', (_e, value: number | null) => {
+    try {
+      return ok(applyCardOpacity(value))
     } catch (error) {
       return fail(error)
     }
