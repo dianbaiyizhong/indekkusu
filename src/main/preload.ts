@@ -22,6 +22,10 @@ const api = {
     getCardOpacity: () => invoke('window:cardOpacity:get'),
     setCardOpacity: (value: number | null) => invoke('window:cardOpacity:set', value),
   },
+  settings: {
+    get: (key: string) => invoke('settings:get', key),
+    set: (key: string, value: string) => invoke('settings:set', key, value),
+  },
   models: {
     list: () => invoke('models:list'),
     save: (cfg: unknown) => invoke('models:save', cfg),

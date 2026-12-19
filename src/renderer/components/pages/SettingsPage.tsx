@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Settings2, Sparkles, Trash2, Pencil, Check, Plus, LockKeyhole, SlidersHorizontal, RefreshCw, Loader2, X } from 'lucide-react'
+import { Settings2, Sparkles, Trash2, Pencil, Check, Plus, LockKeyhole, SlidersHorizontal, RefreshCw, Loader2, X, Infinity as InfinityIcon } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Button } from '@/renderer/components/ui/button'
 import { Badge } from '@/renderer/components/ui/badge'
@@ -35,7 +35,7 @@ interface FormState {
   maxTokens: number
 }
 
-const emptyForm: FormState = { name: '', baseUrl: '', apiKey: '', model: '', temperature: 0.7, maxTokens: 2048 }
+const emptyForm: FormState = { name: '', baseUrl: '', apiKey: '', model: '', temperature: 0.7, maxTokens: 0 }
 
 export default function SettingsPage({ notify }: { notify: (msg: string, kind?: 'ok' | 'err') => void }) {
   const [models, setModels] = useState<ModelConfig[]>([])
@@ -46,6 +46,9 @@ export default function SettingsPage({ notify }: { notify: (msg: string, kind?: 
   const [fetchedModels, setFetchedModels] = useState<string[]>([])
   const [modelFilter, setModelFilter] = useState('')
   const [loadingModels, setLoadingModels] = useState(false)
+  /** Agent 最大工具调用轮数（settings: agentMaxRounds），默认无限制；agentRounds 仅作关闭无限制时的数值兜底 */
+  const [agentRounds, setAgentRounds] = useState('50')
+  const [roundsUnlimited, setRoundsUnlimited] = useState(true)
 
   /** 已加载模型按输入过滤，大小写不敏感 */
   const filteredModels = useMemo(() => {
@@ -64,6 +67,22 @@ export default function SettingsPage({ notify }: { notify: (msg: string, kind?: 
   useEffect(() => {
     void load()
     applyPreset('deepseek')
+    void api.settings
+      .get('agentMaxRounds')
+      .then((res) => {
+        const raw = unwrap(res)
+        if (raw == null || raw === '' || raw === '0') {
+          // 无存档 / 显式 0 → 默认无限制
+          setRoundsUnlimited(true)
+        } else {
+          const n = Number(raw)
+          if (Number.isFinite(n) && n > 0) {
+            setAgentRounds(String(Math.floor(n)))
+            setRoundsUnlimited(false)
+          }
+        }
+      })
+      .catch(() => {})
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -165,6 +184,28 @@ export default function SettingsPage({ notify }: { notify: (msg: string, kind?: 
     } catch (error) {
       notify(errorMessage(error), 'err')
     }
+  }
+
+  /** 持久化 Agent 最大工具调用轮数；0 = 无限制 */
+  async function saveAgentRounds(unlimited: boolean, raw: string) {
+    const value = unlimited ? '0' : String(Math.max(1, Math.floor(Number(raw) || 1)))
+    try {
+      await unwrap(await api.settings.set('agentMaxRounds', value))
+    } catch (error) {
+      notify(errorMessage(error), 'err')
+    }
+  }
+
+  function toggleRoundsUnlimited() {
+    const next = !roundsUnlimited
+    setRoundsUnlimited(next)
+    void saveAgentRounds(next, agentRounds)
+  }
+
+  function commitAgentRounds(raw: string) {
+    const n = Math.max(1, Math.floor(Number(raw) || 1))
+    setAgentRounds(String(n))
+    void saveAgentRounds(false, String(n))
   }
 
   return (
@@ -298,12 +339,28 @@ export default function SettingsPage({ notify }: { notify: (msg: string, kind?: 
               <div className="space-y-2">
                 <div className="flex justify-between text-xs">
                   <Label>最大 tokens</Label>
-                  <span className="tabular-nums text-primary">{form.maxTokens}</span>
+                  <div className="flex items-center gap-2">
+                    <span className="tabular-nums text-primary">{form.maxTokens > 0 ? form.maxTokens : '无限制'}</span>
+                    <button
+                      type="button"
+                      title={form.maxTokens > 0 ? '不限制输出长度（不向服务端发送 max_tokens）' : '恢复固定上限'}
+                      onClick={() => set('maxTokens', form.maxTokens > 0 ? 0 : 2048)}
+                      className={cn(
+                        'inline-flex items-center gap-0.5 rounded-full border px-1.5 py-0.5 text-[10px] font-medium transition-colors',
+                        form.maxTokens <= 0
+                          ? 'border-primary/50 bg-primary/15 text-primary'
+                          : 'border-border/60 text-muted-foreground hover:border-primary/40 hover:text-foreground',
+                      )}
+                    >
+                      <InfinityIcon className="size-3" />无限制
+                    </button>
+                  </div>
                 </div>
                 <input
-                  type="range" min={512} max={8192} step={256} value={form.maxTokens}
+                  type="range" min={512} max={8192} step={256} disabled={form.maxTokens <= 0}
+                  value={form.maxTokens > 0 ? form.maxTokens : 2048}
                   onChange={(e) => set('maxTokens', Number(e.target.value))}
-                  className="w-full accent-[var(--primary)]"
+                  className="w-full accent-[var(--primary)] disabled:opacity-40"
                 />
               </div>
             </div>
@@ -322,6 +379,50 @@ export default function SettingsPage({ notify }: { notify: (msg: string, kind?: 
                 <LockKeyhole className="size-3" />密钥仅保存在本机
               </span>
             </div>
+          </CardContent>
+        </Card>
+
+        {/* Agent 参数 */}
+        <Card className="border-border/70 bg-card/40">
+          <CardHeader className="pb-3">
+            <CardTitle className="flex items-center gap-2">
+              <SlidersHorizontal className="size-4 text-primary" />
+              Agent 参数
+            </CardTitle>
+            <CardDescription>控制工作模式下模型的自主循环行为，对所有模型配置生效。</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <Label htmlFor="cfg-rounds">最大工具调用轮数</Label>
+              <button
+                type="button"
+                title={roundsUnlimited ? '恢复固定轮数上限' : '不设上限，模型会一直执行到任务完成'}
+                onClick={toggleRoundsUnlimited}
+                className={cn(
+                  'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium transition-colors',
+                  roundsUnlimited
+                    ? 'border-primary/50 bg-primary/15 text-primary'
+                    : 'border-border/60 text-muted-foreground hover:border-primary/40 hover:text-foreground',
+                )}
+              >
+                <InfinityIcon className="size-3" />无限制
+              </button>
+            </div>
+            {roundsUnlimited ? (
+              <p className="text-[11px] text-muted-foreground">
+                已设为无限制：模型会循环调用工具直到任务完成。注意每轮都是一次模型请求，复杂任务可能消耗大量 token。
+              </p>
+            ) : (
+              <Input
+                id="cfg-rounds"
+                type="number"
+                min={1}
+                value={agentRounds}
+                onChange={(e) => setAgentRounds(e.target.value)}
+                onBlur={(e) => commitAgentRounds(e.target.value)}
+                className="h-8 w-32 text-xs"
+              />
+            )}
           </CardContent>
         </Card>
       </div>

@@ -57,13 +57,14 @@ export async function* streamChatEvents(
   const base = config.baseUrl.trim().replace(/\/+$/, '')
   const url = /\/chat\/completions$/.test(base) ? base : `${base}/chat/completions`
 
+  // maxTokens <= 0 视为「无限制」：不向服务端发送 max_tokens，由服务端/模型自身上限决定。
   const body: Record<string, unknown> = {
     model: config.model,
     messages,
     temperature: config.temperature,
-    max_tokens: config.maxTokens,
     stream: true,
   }
+  if (config.maxTokens > 0) body.max_tokens = config.maxTokens
   if (options.tools?.length) {
     body.tools = options.tools
     body.tool_choice = 'auto'

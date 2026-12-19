@@ -103,6 +103,11 @@ interface ElectronApi {
     getCardOpacity: () => Promise<IpcResult<number | null>>
     setCardOpacity: (value: number | null) => Promise<IpcResult<number | null>>
   }
+  settings: {
+    /** 读取通用设置（db settings 表），不存在时返回 null */
+    get: (key: string) => Promise<IpcResult<string | null>>
+    set: (key: string, value: string) => Promise<IpcResult<boolean>>
+  }
   models: {
     list: () => Promise<IpcResult<ModelConfig[]>>
     save: (cfg: Omit<ModelConfig, 'id' | 'createdAt'> & { id?: string }) => Promise<IpcResult<ModelConfig>>

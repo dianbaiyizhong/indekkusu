@@ -168,6 +168,21 @@ export function registerIpc(): void {
   })
 
   /* ------------------------------ 模型配置 ------------------------------ */
+  ipcMain.handle('settings:get', (_e, key: string) => {
+    try {
+      return ok(db.getSetting(key))
+    } catch (error) {
+      return fail(error)
+    }
+  })
+  ipcMain.handle('settings:set', (_e, key: string, value: string) => {
+    try {
+      db.setSetting(key, value)
+      return ok(true)
+    } catch (error) {
+      return fail(error)
+    }
+  })
   ipcMain.handle('models:list', () => ok(db.listModels()))
   ipcMain.handle('models:save', (_e, cfg: Omit<ModelConfig, 'id' | 'createdAt'> & { id?: string }) => {
     try {

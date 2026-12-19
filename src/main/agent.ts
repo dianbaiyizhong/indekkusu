@@ -34,8 +34,18 @@ interface ScoredHit extends RagHit {
   kbName: string
 }
 
-// 单次任务允许的最大工具调用轮数。生成完整代码工程需要较多轮，调大；每轮都是一次模型请求，注意 token/积分消耗。
-const MAX_ROUNDS = 50
+// 单次任务允许的最大工具调用轮数。设置页可改（settings key: agentMaxRounds），默认 0 = 无限制；
+// 每轮都是一次模型请求，注意 token/积分消耗。
+const MAX_ROUNDS_UNLIMITED = 0
+
+/** 读取最大工具调用轮数设置；默认无限制，仅接受正整数作为固定上限 */
+function readMaxRounds(): number {
+  const raw = db.getSetting('agentMaxRounds')
+  if (raw == null || raw === '') return MAX_ROUNDS_UNLIMITED
+  const n = Number(raw)
+  if (!Number.isFinite(n) || n <= 0) return MAX_ROUNDS_UNLIMITED
+  return Math.floor(n)
+}
 
 // 是否向工作模式下的模型开放「执行命令」工具（run_command）。执行命令属高危能力，
 // 如需收回可改为 false（或改成读取 db.getSetting('agent_allow_command')==='1' 由设置页控制）。
@@ -338,8 +348,10 @@ export async function runAgent(payload: AskPayload, hooks: AgentHooks): Promise<
   ]
   const tools = toolList.length > 0 ? toolList : undefined
   let finished = false
+  const maxRounds = readMaxRounds()
 
-  for (let round = 0; round < MAX_ROUNDS; round += 1) {
+  // maxRounds === 0 表示无限制，循环只靠模型停止调用工具来结束
+  for (let round = 0; maxRounds === 0 || round < maxRounds; round += 1) {
     const thinkId = `think-${round}`
     status(thinkId, round === 0 ? '模型正在生成…' : `第 ${round + 1} 轮推理…`)
     let roundText = ''
@@ -396,7 +408,7 @@ export async function runAgent(payload: AskPayload, hooks: AgentHooks): Promise<
   }
 
   if (!finished) {
-    answer = `已达到最大工具调用轮数（${MAX_ROUNDS} 轮），任务可能尚未全部完成。可以追加一句「继续」让我接着做。`
+    answer = `已达到最大工具调用轮数（${maxRounds} 轮），任务可能尚未全部完成。可以追加一句「继续」让我接着做。`
     hooks.onDelta(answer)
   }
 
