@@ -16,11 +16,12 @@ import { applyOpacity, applyTheme, readOpacity, readTheme, type ThemeChoice, rea
 } from './appearance'
 import { importSkillFromGitHub, importSkillFromPath } from './skill-package'
 import { buildKbSkillPackage, previewKbSkill } from './kb-skill'
+import { testEmbeddings } from './embeddings'
 import * as github from './github'
 import * as gitImport from './git-import'
 import * as gitPlatform from './git-platform'
 import * as s3 from './s3'
-import type { AppAnalysis, AppAnalyzePayload, AskPayload, ConversationConfig, DocumentInfo, InstalledApp, IpcResult, KnowledgeBase, ModelConfig, S3Config, S3ObjectInfo, TermCategory, TermDictionary, TermEntry, TermImportResult, TermScanResult } from '../shared/types'
+import type { AppAnalysis, AppAnalyzePayload, AskPayload, ConversationConfig, DocumentInfo, EmbeddingConfig, InstalledApp, IpcResult, KnowledgeBase, ModelConfig, S3Config, S3ObjectInfo, TermCategory, TermDictionary, TermEntry, TermImportResult, TermScanResult } from '../shared/types'
 import { parseGithubMetas, parseGitMetas } from '../shared/types'
 import { fetchModelList } from './llm'
 import { ATTACHMENT_FILTERS, MAX_ATTACHMENTS, prepareAttachments } from './attachments'
@@ -211,6 +212,15 @@ export function registerIpc(): void {
   ipcMain.handle('models:fetchModels', async (_e, payload: { baseUrl: string; apiKey: string }) => {
     try {
       return ok(await fetchModelList(payload))
+    } catch (error) {
+      return fail(error)
+    }
+  })
+
+  /** 向量检索（RAG）：测试 /embeddings 连通性，返回向量维度 */
+  ipcMain.handle('embeddings:test', async (_e, cfg: EmbeddingConfig) => {
+    try {
+      return ok(await testEmbeddings(cfg))
     } catch (error) {
       return fail(error)
     }

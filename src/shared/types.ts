@@ -14,6 +14,16 @@ export interface ModelConfig {
   createdAt: string
 }
 
+/**
+ * 向量检索（RAG）的 embedding 模型配置：OpenAI 兼容 /embeddings 端点。
+ * 存 settings 表 key 'embeddingConfig'；为空表示未启用（检索回退纯 BM25）。
+ */
+export interface EmbeddingConfig {
+  baseUrl: string
+  apiKey: string
+  model: string
+}
+
 /** 知识库来源类型：手动上传 / 本地文档目录 / 代码工程目录 / GitHub 仓库 / 通用 Git 仓库 / S3 兼容对象存储 */
 export type KnowledgeSourceType = 'manual' | 'local-docs' | 'code' | 'github' | 'git' | 's3'
 
@@ -377,8 +387,8 @@ export interface SearchIndexStatus {
   chunks: number
   /** 内存索引是否已在本次运行中构建；false 表示尚未构建或正在后台构建 */
   indexed: boolean
-  /** 后台构建进度；null 表示当前没有构建在进行 */
-  building: { total: number; done: number; running: boolean } | null
+  /** 后台构建进度；null 表示当前没有构建在进行。phase 区分词法/向量阶段（未配向量模型时恒为 bm25） */
+  building: { total: number; done: number; running: boolean; phase?: 'bm25' | 'embedding' } | null
   /** 启动时正从磁盘读回该库索引（与后台构建分开显示） */
   loading?: boolean
   tokenizer: string

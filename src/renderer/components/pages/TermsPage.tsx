@@ -18,6 +18,7 @@ import { Badge } from '@/renderer/components/ui/badge'
 import { Card, CardContent } from '@/renderer/components/ui/card'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/renderer/components/ui/tabs'
 import { Input } from '@/renderer/components/ui/input'
+import { RollingNumber } from '@/renderer/components/cult/rolling-number'
 import { api, errorMessage, pullChunked, unwrap, type TermScanProgress } from '../../api'
 /** G6 图谱体积较大，切到图谱视图时才加载，避免拖慢首屏 */
 const TermGraphChart = lazy(() =>
@@ -411,7 +412,9 @@ export default function TermsPage({ notify }: Props) {
         ].map((s) => (
           <div key={s.label} className="rounded-lg border border-border/60 bg-card/40 px-3 py-2">
             <div className="text-[9px] text-muted-foreground">{s.label}</div>
-            <div className={cn('mt-0.5 text-lg font-semibold tabular-nums', s.cls)}>{s.value}</div>
+            <div className={cn('mt-0.5 text-lg font-semibold tabular-nums', s.cls)}>
+              <RollingNumber value={s.value} />
+            </div>
           </div>
         ))}
       </div>

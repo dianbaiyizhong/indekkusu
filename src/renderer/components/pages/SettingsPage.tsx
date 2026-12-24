@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Settings2, Sparkles, Trash2, Pencil, Check, Plus, LockKeyhole, SlidersHorizontal, RefreshCw, Loader2, X, Infinity as InfinityIcon } from 'lucide-react'
+import { Settings2, Sparkles, Trash2, Pencil, Check, Plus, LockKeyhole, SlidersHorizontal, RefreshCw, Loader2, X, Infinity as InfinityIcon, Network } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Button } from '@/renderer/components/ui/button'
 import { Badge } from '@/renderer/components/ui/badge'
@@ -7,7 +7,7 @@ import { Input } from '@/renderer/components/ui/input'
 import { Label } from '@/renderer/components/ui/label'
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/renderer/components/ui/card'
 import { api, errorMessage, unwrap } from '../../api'
-import type { ModelConfig } from '@/shared/types'
+import type { EmbeddingConfig, ModelConfig } from '@/shared/types'
 
 interface Preset {
   id: string
@@ -49,6 +49,12 @@ export default function SettingsPage({ notify }: { notify: (msg: string, kind?: 
   /** Agent 最大工具调用轮数（settings: agentMaxRounds），默认无限制；agentRounds 仅作关闭无限制时的数值兜底 */
   const [agentRounds, setAgentRounds] = useState('50')
   const [roundsUnlimited, setRoundsUnlimited] = useState(true)
+  /** 向量检索（RAG）的 embedding 配置（settings: embeddingConfig）；留空 = 未启用 */
+  const [embedForm, setEmbedForm] = useState<EmbeddingConfig>({ baseUrl: '', apiKey: '', model: '' })
+  const [embedSaving, setEmbedSaving] = useState(false)
+  const [embedTesting, setEmbedTesting] = useState(false)
+  /** embedding 服务拉到的可选模型 id */
+  const [embedModels, setEmbedModels] = useState<string[]>([])
 
   /** 已加载模型按输入过滤，大小写不敏感 */
   const filteredModels = useMemo(() => {
@@ -81,6 +87,13 @@ export default function SettingsPage({ notify }: { notify: (msg: string, kind?: 
             setRoundsUnlimited(false)
           }
         }
+      })
+      .catch(() => {})
+    void api.settings
+      .get('embeddingConfig')
+      .then((res) => {
+        const raw = unwrap(res)
+        if (raw) setEmbedForm(JSON.parse(raw) as EmbeddingConfig)
       })
       .catch(() => {})
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -206,6 +219,60 @@ export default function SettingsPage({ notify }: { notify: (msg: string, kind?: 
     const n = Math.max(1, Math.floor(Number(raw) || 1))
     setAgentRounds(String(n))
     void saveAgentRounds(false, String(n))
+  }
+
+  function setEmbed<K extends keyof EmbeddingConfig>(key: K, value: EmbeddingConfig[K]) {
+    setEmbedForm((f) => ({ ...f, [key]: value }))
+  }
+
+  /** 保存向量模型配置；清空即停用（检索回退纯 BM25） */
+  async function saveEmbedding() {
+    const cfg: EmbeddingConfig = {
+      baseUrl: embedForm.baseUrl.trim(),
+      apiKey: embedForm.apiKey.trim(),
+      model: embedForm.model.trim(),
+    }
+    setEmbedSaving(true)
+    try {
+      await unwrap(await api.settings.set('embeddingConfig', JSON.stringify(cfg)))
+      notify(cfg.baseUrl && cfg.model ? '向量模型配置已保存；已有知识库需「重建索引」才会生成向量' : '向量检索已停用（配置为空）', 'ok')
+    } catch (error) {
+      notify(errorMessage(error), 'err')
+    } finally {
+      setEmbedSaving(false)
+    }
+  }
+
+  /** 测试 /embeddings 连通性，返回向量维度 */
+  async function testEmbedding() {
+    if (!embedForm.baseUrl.trim() || !embedForm.model.trim()) {
+      notify('请先填写 Base URL 和模型名再测试', 'err')
+      return
+    }
+    setEmbedTesting(true)
+    try {
+      const { dim } = unwrap(await api.embeddings.test({ baseUrl: embedForm.baseUrl.trim(), apiKey: embedForm.apiKey.trim(), model: embedForm.model.trim() }))
+      notify(`连接成功，向量维度 ${dim}`, 'ok')
+    } catch (error) {
+      notify(errorMessage(error), 'err')
+    } finally {
+      setEmbedTesting(false)
+    }
+  }
+
+  /** 用当前 Base URL + API Key 拉取 embedding 服务模型列表 */
+  async function fetchEmbedModels() {
+    if (!embedForm.baseUrl.trim()) {
+      notify('请先填写 Base URL，再加载模型列表', 'err')
+      return
+    }
+    try {
+      const ids = unwrap(await api.models.fetchModels({ baseUrl: embedForm.baseUrl.trim(), apiKey: embedForm.apiKey.trim() }))
+      setEmbedModels(ids)
+      notify(`已加载 ${ids.length} 个模型`, 'ok')
+    } catch (error) {
+      notify(errorMessage(error), 'err')
+    }
   }
 
   return (
@@ -423,6 +490,82 @@ export default function SettingsPage({ notify }: { notify: (msg: string, kind?: 
                 className="h-8 w-32 text-xs"
               />
             )}
+          </CardContent>
+        </Card>
+
+        {/* 向量检索（RAG） */}
+        <Card className="border-border/70 bg-card/40">
+          <CardHeader className="pb-3">
+            <CardTitle className="flex items-center gap-2">
+              <Network className="size-4 text-primary" />
+              向量检索（RAG）
+            </CardTitle>
+            <CardDescription>
+              配置 OpenAI 兼容的 /embeddings 接口后，提问会用 BM25 + 向量语义两路召回并融合排序，「意思相近但字面不同」的内容也能命中。留空则只用关键词检索。
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="cfg-embed-url">Base URL</Label>
+                <Input
+                  id="cfg-embed-url"
+                  placeholder="https://api.example.com/v1"
+                  value={embedForm.baseUrl}
+                  onChange={(e) => setEmbed('baseUrl', e.target.value)}
+                  className="h-8 text-xs"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="cfg-embed-model">Embedding 模型</Label>
+                <div className="flex gap-1.5">
+                  <Input
+                    id="cfg-embed-model"
+                    placeholder="如 text-embedding-3-small / bge-m3"
+                    value={embedForm.model}
+                    onChange={(e) => setEmbed('model', e.target.value)}
+                    className="h-8 min-w-0 flex-1 text-xs"
+                  />
+                  <Button type="button" variant="outline" size="sm" className="h-8 shrink-0 gap-1 text-[11px]" onClick={fetchEmbedModels}>
+                    <RefreshCw className="size-3" />列表
+                  </Button>
+                </div>
+                {embedModels.length > 0 && (
+                  <select
+                    value=""
+                    onChange={(e) => { if (e.target.value) setEmbed('model', e.target.value) }}
+                    className="h-7 w-full rounded-md border border-border/60 bg-background/60 px-2 text-[11px] text-muted-foreground"
+                  >
+                    <option value="">从 {embedModels.length} 个模型中选择…</option>
+                    {embedModels.map((id) => (
+                      <option key={id} value={id}>{id}</option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="cfg-embed-key">API Key（可留空）</Label>
+              <Input
+                id="cfg-embed-key"
+                type="password"
+                placeholder="sk-…"
+                value={embedForm.apiKey}
+                onChange={(e) => setEmbed('apiKey', e.target.value)}
+                className="h-8 text-xs"
+              />
+            </div>
+            <div className="flex items-center gap-2">
+              <Button size="sm" className="h-7 gap-1 text-[11px]" disabled={embedSaving} onClick={saveEmbedding}>
+                {embedSaving ? <Loader2 className="size-3 animate-spin" /> : <Check className="size-3" />}
+                保存配置
+              </Button>
+              <Button variant="outline" size="sm" className="h-7 gap-1 text-[11px]" disabled={embedTesting} onClick={testEmbedding}>
+                {embedTesting ? <Loader2 className="size-3 animate-spin" /> : <Network className="size-3" />}
+                测试连接
+              </Button>
+              <span className="text-[10px] text-muted-foreground">保存后到知识库页点「重建索引」生成向量</span>
+            </div>
           </CardContent>
         </Card>
       </div>

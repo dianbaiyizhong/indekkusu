@@ -657,6 +657,17 @@ export function getChunksByKb(kbId: string): ChunkRow[] {
     .map(({ relPath: _rel, ...c }) => c)
 }
 
+/** 向量检索召回后回填分块元数据（内容、所属文档名、段序） */
+export function getChunksByIds(ids: string[]): ChunkRow[] {
+  if (ids.length === 0) return []
+  const placeholders = ids.map(() => '?').join(',')
+  return all(`
+    SELECT c.id, c.document_id AS documentId, d.name AS documentName, c.content, c.ordinal
+    FROM chunks c JOIN documents d ON d.id = c.document_id
+    WHERE c.id IN (${placeholders})
+  `, ids) as unknown as ChunkRow[]
+}
+
 /**
  * 导出用：读取知识库全部分块，保留文档相对路径与类型。
  * 与 getChunksByKb 同样的过滤口径（可检索类型 − 忽略规则命中），

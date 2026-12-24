@@ -33,6 +33,9 @@ const api = {
     activate: (id: string) => invoke('models:activate', id),
     fetchModels: (payload: { baseUrl: string; apiKey: string }) => invoke('models:fetchModels', payload),
   },
+  embeddings: {
+    test: (cfg: unknown) => invoke('embeddings:test', cfg),
+  },
   skills: {
     list: () => invoke('skills:list'),
     save: (input: unknown) => invoke('skills:save', input),

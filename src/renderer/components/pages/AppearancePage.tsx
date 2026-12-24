@@ -4,6 +4,7 @@ import { cn } from '@/lib/utils'
 import { Label } from '@/renderer/components/ui/label'
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/renderer/components/ui/card'
 import { api, errorMessage, unwrap } from '../../api'
+import { CultDemo } from '@/renderer/components/cult/demo'
 
 export default function AppearancePage({ notify }: { notify: (msg: string, kind?: 'ok' | 'err') => void }) {
   const [theme, setTheme] = useState<'dark' | 'light'>('dark')
@@ -199,6 +200,9 @@ export default function AppearancePage({ notify }: { notify: (msg: string, kind?
             </div>
           </CardContent>
         </Card>
+
+        {/* Cult UI 组件效果演示（试验用，确认后决定去留） */}
+        <CultDemo />
       </div>
     </div>
   )

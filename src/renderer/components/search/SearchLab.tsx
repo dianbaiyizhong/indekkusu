@@ -77,13 +77,15 @@ export function IndexStatusBar({
 }: { status: SearchIndexStatus | null; busy?: boolean; onRebuild: () => void; compact?: boolean }) {
   const building = status?.building?.running ? status.building : null
   const pct = building && building.total > 0 ? Math.round((building.done / building.total) * 100) : 0
+  // 向量阶段复用同一进度条（done 会从 0 重新爬升），标签区分让用户知道在算 embedding
+  const phaseLabel = building?.phase === 'embedding' ? '向量索引' : '后台构建'
   return (
     <div className={cn('flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border border-border/60 bg-card/40 px-3 py-2', compact && 'px-2.5 py-1.5')}>
       <span className="flex items-center gap-1.5 text-[11px] font-medium"><Database className="size-3.5 text-primary" />MiniSearch 索引</span>
       {status?.loading
         ? <Badge variant="default" className="gap-1 text-[9px]"><Loader2 className="size-2.5 animate-spin" />磁盘读回中</Badge>
         : building
-          ? <Badge variant="default" className="gap-1 text-[9px]"><Loader2 className="size-2.5 animate-spin" />后台构建 {building.total > 0 ? `${pct}%（${building.done}/${building.total}）` : '启动中'}</Badge>
+          ? <Badge variant="default" className="gap-1 text-[9px]"><Loader2 className="size-2.5 animate-spin" />{phaseLabel} {building.total > 0 ? `${pct}%（${building.done}/${building.total}）` : '启动中'}</Badge>
           : status?.indexed
             ? <Badge variant="success" className="gap-1 text-[9px]"><Sparkles className="size-2.5" />已就绪</Badge>
             : <Badge variant="outline" className="gap-1 text-[9px]"><CircleAlert className="size-2.5" />后台预热中</Badge>}

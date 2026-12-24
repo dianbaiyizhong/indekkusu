@@ -9,6 +9,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import * as db from './db'
 import { search, hasIndex, getBuildState, isAnyIndexLoading, waitForIndexLoading, type IndexBuildState } from './search'
+import { embedTexts, getEmbeddingConfig } from './embeddings'
+import { vectorSearch } from './vectors'
 import { buildRagPrompt, streamChatEvents, type OpenAIContentPart, type OpenAiMessage, type RagHit, type ToolCall } from './llm'
 import { buildAttachmentsText } from './attachments'
 import type { ChatAttachment } from '../shared/types'
@@ -165,10 +167,33 @@ function skillsPrompt(manual: Skill[], auto: Skill[]): string {
   return parts.length > 0 ? `\n\n${parts.join('\n\n')}` : ''
 }
 
-function collectHits(question: string, kbIds: string[]): { hits: ScoredHit[]; perKb: Array<{ name: string; count: number; indexed: boolean; building: IndexBuildState | null }> } {
+/** RRF 融合常数：排名 r 的贡献为 1/(K+r)。60 是原论文经验值，平滑不同评分体系的量纲差异 */
+const RRF_K = 60
+/** 混合检索每路召回条数：BM25 与向量各取这么多，融合后截断输出 */
+const HYBRID_PER_CHANNEL = 10
+
+/**
+ * 混合检索（RAG）：
+ * - BM25 词法召回（MiniSearch，精确词命中强）+ 向量语义召回（embedding 余弦，字面不同意思相近）；
+ * - 两路各自排序后用 RRF（Reciprocal Rank Fusion）融合，score = Σ 1/(60+rank)；
+ * - 未配置向量模型 / 查询向量化失败 / 该库还没向量索引 → 自动退化为纯 BM25，行为与旧版一致。
+ */
+async function collectHits(question: string, kbIds: string[]): Promise<{ hits: ScoredHit[]; perKb: Array<{ name: string; count: number; indexed: boolean; building: IndexBuildState | null }>; vectorUsed: boolean; vectorError: string }> {
   const names = new Map(db.listKnowledgeBases().map((k) => [k.id, k.name]))
-  const all: ScoredHit[] = []
+  const fused = new Map<string, { hit: ScoredHit; rrf: number }>()
   const perKb: Array<{ name: string; count: number; indexed: boolean; building: IndexBuildState | null }> = []
+
+  // 查询向量化：全部知识库共用一次请求；失败不阻断（BM25 照常）
+  let queryVec: Float32Array | null = null
+  let vectorError = ''
+  if (getEmbeddingConfig()) {
+    try {
+      queryVec = (await embedTexts([question]))[0] ?? null
+    } catch (error: any) {
+      vectorError = error?.message ?? String(error)
+    }
+  }
+
   for (const kbId of kbIds) {
     const name = names.get(kbId) ?? kbId
     // 提问绝不触发索引构建（构建只发生在导入 / 更新 / 界面「重建索引」）；
@@ -176,23 +201,61 @@ function collectHits(question: string, kbIds: string[]): { hits: ScoredHit[]; pe
     const indexed = hasIndex(kbId)
     const state = getBuildState(kbId)
     const building = state?.running ? state : null
-    const found = indexed ? search(kbId, question, 5) : []
-    perKb.push({ name, count: found.length, indexed, building })
-    for (const h of found) {
-      all.push({
+    const bm25 = indexed ? search(kbId, question, HYBRID_PER_CHANNEL) : []
+    const vec = queryVec ? vectorSearch(kbId, queryVec, HYBRID_PER_CHANNEL) : []
+
+    const ensure = (id: string, hit: Omit<ScoredHit, 'score'>): void => {
+      if (!fused.has(id)) fused.set(id, { hit: { ...hit, score: 0 }, rrf: 0 })
+    }
+    const bump = (id: string, rank: number): void => {
+      const entry = fused.get(id)
+      if (entry) entry.rrf += 1 / (RRF_K + rank)
+    }
+
+    for (let i = 0; i < bm25.length; i += 1) {
+      const h = bm25[i]
+      ensure(h.id, {
         id: h.id,
         documentId: h.documentId,
         documentName: h.documentName,
         content: h.content,
         ordinal: h.ordinal,
-        score: h.score,
         kbId,
         kbName: name,
       })
+      bump(h.id, i + 1)
     }
+    // 向量召回的分块要回填元数据（MiniSearch storeFields 里没有；从库按 id 取）
+    if (vec.length > 0) {
+      const metas = new Map(db.getChunksByIds(vec.map((v) => v.chunkId)).map((m) => [m.id, m]))
+      for (let i = 0; i < vec.length; i += 1) {
+        const v = vec[i]
+        const meta = metas.get(v.chunkId)
+        if (!meta) continue // 分块已被删除但向量还没失效（理论上 invalidate 会清）
+        ensure(v.chunkId, {
+          id: meta.id,
+          documentId: meta.documentId,
+          documentName: meta.documentName,
+          content: meta.content,
+          ordinal: meta.ordinal,
+          kbId,
+          kbName: name,
+        })
+        bump(v.chunkId, i + 1)
+      }
+    }
+    // 该库的实际贡献条数：BM25 与向量命中并集（供界面展示「检索到 N 条」）
+    const contributed = new Set<string>()
+    for (const h of bm25) contributed.add(h.id)
+    for (const v of vec) contributed.add(v.chunkId)
+    perKb.push({ name, count: contributed.size, indexed, building })
   }
-  all.sort((a, b) => b.score - a.score)
-  return { hits: all.slice(0, 8), perKb }
+
+  const hits = [...fused.values()]
+    .map(({ hit, rrf }) => ({ ...hit, score: rrf }))
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 8)
+  return { hits, perKb, vectorUsed: queryVec !== null, vectorError }
 }
 
 function systemPrompt(workDir: string, hasKnowledge: boolean): string {
@@ -273,7 +336,13 @@ export async function runAgent(payload: AskPayload, hooks: AgentHooks): Promise<
   // 启动后索引可能还在从磁盘异步读回；等它完成再检索，否则会误报「索引未构建」
   if (isAnyIndexLoading()) status(retrievalId, '正在从磁盘加载检索索引…')
   await waitForIndexLoading()
-  const { hits, perKb } = collectHits(question, payload.kbIds)
+  const { hits, perKb, vectorUsed, vectorError } = await collectHits(question, payload.kbIds)
+  // 向量检索状态透传给界面：混合模式生效 / 失败降级原因
+  if (vectorUsed) {
+    status(retrievalId, '混合检索：BM25 + 向量语义（RRF 融合）')
+  } else if (vectorError) {
+    status(retrievalId, `向量检索不可用，已回退关键词检索：${vectorError}`)
+  }
   for (const item of perKb) {
     emit({ type: 'retrieval', id: `kb-${randomUUID()}`, kbName: item.name, count: item.count })
   }

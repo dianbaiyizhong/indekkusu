@@ -12,8 +12,10 @@ import MiniSearch, { type Options as MiniSearchOptions } from 'minisearch'
 import fs from 'node:fs'
 import path from 'node:path'
 import { app } from 'electron'
-import { countChunksByKb, getAllTermWords, getChunksByKb, listDocuments } from './db'
+import { countChunksByKb, getAllTermWords, getChunksByKb, listDocuments, type ChunkRow } from './db'
 import { TermMatcher } from './term-matcher'
+import { embedTexts, getEmbeddingConfig } from './embeddings'
+import { dropVectors, saveVectors } from './vectors'
 import type { IndexLoadingStatus, SearchHit, SearchIndexStatus } from '../shared/types'
 
 /** 全部词条（系统词典 + 用户词典）都生效：整词优先切分，避免 bigram 把 Hadoop 拆成 ha/ad/oo/op */
@@ -55,6 +57,10 @@ export interface IndexBuildState {
   total: number
   done: number
   running: boolean
+  /** 构建阶段：bm25 词法索引 / embedding 向量索引（未配置向量模型时不会出现 embedding 阶段） */
+  phase?: 'bm25' | 'embedding'
+  /** 向量构建失败的错误信息（BM25 不受影响，检索回退纯关键词） */
+  vectorError?: string
 }
 
 const builds = new Map<string, IndexBuildState>()
@@ -103,6 +109,8 @@ async function buildIndex(kbId: string, state: IndexBuildState, generation: numb
     }
     // 构建完成：序列化落盘，重启时 loadJSON 读回，避免重复构建
     if (generation === buildGeneration) persistIndex(kbId, engine)
+    // 向量索引（RAG）：配置了 embedding 模型才构建；失败不影响 BM25，检索自动回退
+    if (generation === buildGeneration) await buildVectors(kbId, chunks, state, generation)
   } finally {
     state.running = false
     // 只清掉自己这份状态；若期间发生过 invalidate + 重启构建，不能误删新状态
@@ -124,6 +132,54 @@ function persistIndex(kbId: string, engine: MiniSearch<IndexedChunk>): void {
       console.error(`索引落盘失败（${kbId}）：`, error)
     }
   })()
+}
+
+/** 每批向量化 32 条文本（约 64KB 请求体），批间让出事件循环 */
+const EMBED_BATCH = 32
+
+/**
+ * 向量索引构建：调 /embeddings 批量向量化全部 chunk 后落盘 sidecar。
+ * 未配置向量模型 → 直接跳过（保留旧向量文件不动？不——chunks 已变，旧向量必然失配，
+ * 统一 drop 掉，避免向量检索命中过期内容）。
+ */
+async function buildVectors(
+  kbId: string,
+  chunks: ChunkRow[],
+  state: IndexBuildState,
+  generation: number,
+): Promise<void> {
+  const cfg = getEmbeddingConfig()
+  if (!cfg) {
+    // 没配模型：清掉旧向量（若有），BM25 照常工作
+    dropVectors(kbId)
+    return
+  }
+  state.phase = 'embedding'
+  state.done = 0
+  try {
+    const vectors: Float32Array[] = []
+    for (let pos = 0; pos < chunks.length; pos += EMBED_BATCH) {
+      if (generation !== buildGeneration) return // 索引已失效：放弃
+      const batch = chunks.slice(pos, pos + EMBED_BATCH)
+      const vecs = await embedTexts(batch.map((c) => c.content))
+      vectors.push(...vecs)
+      state.done = Math.min(pos + EMBED_BATCH, chunks.length)
+      await new Promise((resolve) => setImmediate(resolve))
+    }
+    if (generation !== buildGeneration) return
+    if (saveVectors(kbId, chunks.map((c) => c.id), vectors)) {
+      console.log(`向量索引构建完成（${kbId}）：${vectors.length} 条`)
+    } else {
+      state.vectorError = '向量索引落盘失败'
+    }
+  } catch (error: any) {
+    // 向量化失败只降级不阻断：BM25 检索照常可用
+    state.vectorError = error?.message ?? String(error)
+    dropVectors(kbId)
+    console.error(`向量索引构建失败（${kbId}）：`, error)
+  } finally {
+    state.phase = 'bm25'
+  }
 }
 
 /* ---------------------- 启动时磁盘索引异步回读 ---------------------- */
@@ -376,6 +432,7 @@ export function hasIndex(kbId: string): boolean {
 
 export function invalidate(kbId?: string): void {
   buildGeneration += 1 // 进行中的旧构建在下一个让出点自杀
+  dropVectors(kbId) // 向量索引与 BM25 同生命周期：chunks 变了旧向量必然失配，一并清理
   if (kbId) {
     indexes.delete(kbId)
     builds.delete(kbId)
